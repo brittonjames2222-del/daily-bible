@@ -1,9 +1,9 @@
 {
-  "version": "5.9-macapp12",
+  "version": "6.0-macapp13",
   "url": "https://brittonjames2222-del.github.io/daily-bible/jarvis/Jarvis-MacApp.html",
-  "notes": "Stable GitHub-hosted updates: retry, hash check, automatic rollback. Daily verse, LIVE button, Grinch voice. Page update, no rebuild.",
+  "notes": "2 Jarvases talk: clear main-screen + Settings start/stop toggle, every paired Jarvis round-robin, 12 turns max, waits for speaking-done, skips silent Jarvases, accurate roasting only. Page update, no rebuild.",
   "shellUrl": "https://brittonjames2222-del.github.io/daily-bible/jarvis/Jarvis-MacApp.html",
   "shellVersion": "5.4-macapp7",
-  "sha256": "897ffacb74b8e5f5fea8b4148043db8d0e3828b17499a671cf018362524854ca",
-  "size": 464288
+  "sha256": "a950f707711c8a80c3b470db2a66c1347cef51cee12fd4797ba51cbda55be73f",
+  "size": 574929
 }
