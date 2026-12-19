@@ -2,7 +2,7 @@
   "version": "5.9-macapp12",
   "url": "https://brittonjames2222-del.github.io/daily-bible/jarvis/Jarvis-MacApp.html",
   "notes": "Stable GitHub-hosted updates: retry, hash check, automatic rollback. Daily verse, LIVE button, Grinch voice. Page update, no rebuild.",
-  "shellUrl": "https://brittonjames2222-del.github.io/daily-bible/jarvis/Jarvis-Mac-App.zip",
+  "shellUrl": "https://brittonjames2222-del.github.io/daily-bible/jarvis/Jarvis-MacApp.html",
   "shellVersion": "5.4-macapp7",
   "sha256": "897ffacb74b8e5f5fea8b4148043db8d0e3828b17499a671cf018362524854ca",
   "size": 464288
