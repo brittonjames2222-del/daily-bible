@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Daily Bible — Verse &amp; Readings of the Day</title>
+<meta name="description" content="Verse of the day and the Presbyterian Church (U.S.A.) Daily Lectionary readings.">
+<style>
+:root{--bg:#f7f3ea;--card:#fffdf7;--ink:#2b2620;--muted:#7a6f5f;--accent:#7c4a21;--line:#e5dac6}
+*{box-sizing:border-box}body{margin:0;font-family:Georgia,'Times New Roman',serif;background:var(--bg);color:var(--ink);line-height:1.65}
+header{text-align:center;padding:2.2rem 1rem 1rem}h1{margin:0;font-size:2.1rem;letter-spacing:.04em}
+.sub{color:var(--muted);font-style:italic;margin-top:.3rem}
+nav{display:flex;gap:.6rem;justify-content:center;align-items:center;flex-wrap:wrap;padding:1rem}
+nav button,nav input{font:inherit;font-size:.95rem;padding:.45rem .9rem;border:1px solid var(--line);border-radius:999px;background:var(--card);color:var(--ink);cursor:pointer}
+main{max-width:760px;margin:0 auto;padding:0 1rem 3rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:1.4rem 1.6rem;margin:1rem 0;box-shadow:0 2px 10px rgba(90,70,40,.06)}
+.verse{text-align:center}.verse .label{color:var(--accent);text-transform:uppercase;letter-spacing:.18em;font-size:.75rem}
+.verse blockquote{font-size:1.45rem;font-style:italic;margin:.7rem 0 .4rem}
+.verse cite{color:var(--muted)}
+h2{font-size:1.15rem;color:var(--accent);margin:0 0 .6rem;border-bottom:1px solid var(--line);padding-bottom:.4rem}
+.reading p{margin:.5rem 0}
+#status{text-align:center;color:var(--muted);font-style:italic;padding:1rem}
+footer{text-align:center;color:var(--muted);font-size:.85rem;padding:1rem 1rem 2.5rem}
+footer a{color:var(--accent)}
+.big{font-size:1.15rem}
+</style>
+</head>
+<body>
+<header>
+<h1>Daily Bible</h1>
+<div class="sub">Verse of the day &amp; Presbyterian Daily Lectionary readings</div>
+<div class="sub" id="dateline"></div>
+</header>
+<nav>
+<button id="prev">&larr; Prev day</button>
+<input type="date" id="picker" aria-label="Pick a date">
+<button id="today">Today</button>
+<button id="next">Next day &rarr;</button>
+<button id="textsize">A+</button>
+</nav>
+<main id="main"><div id="status">Loading today's readings&hellip;</div></main>
+<footer>Readings from the <a href="https://pma.pcusa.org/devotion/daily/" rel="noopener">Presbyterian Mission Agency</a> Daily Lectionary (Book of Common Worship), Presbyterian Church (U.S.A.).</footer>
+<script>
+var VERSES=[
+["The Lord is my shepherd, I shall not want.","Psalm 23:1"],
+["Be still, and know that I am God.","Psalm 46:10"],
+["Your word is a lamp to my feet and a light to my path.","Psalm 119:105"],
+["The heavens are telling the glory of God; and the firmament proclaims his handiwork.","Psalm 19:1"],
+["Create in me a clean heart, O God, and put a new and right spirit within me.","Psalm 51:10"],
+["I lift up my eyes to the hills — from where will my help come? My help comes from the Lord, who made heaven and earth.","Psalm 121:1-2"],
+["This is the day that the Lord has made; let us rejoice and be glad in it.","Psalm 118:24"],
+["The Lord is my light and my salvation; whom shall I fear?","Psalm 27:1"],
+["Trust in the Lord with all your heart, and do not rely on your own insight.","Proverbs 3:5"],
+["For I know the plans I have for you, says the Lord, plans for your welfare and not for harm, to give you a future with hope.","Jeremiah 29:11"],
+["But those who wait for the Lord shall renew their strength, they shall mount up with wings like eagles.","Isaiah 40:31"],
+["Love is patient; love is kind; love is not envious or boastful or arrogant or rude.","1 Corinthians 13:4"],
+["Rejoice in hope, be patient in suffering, persevere in prayer.","Romans 12:12"],
+["I can do all things through him who strengthens me.","Philippians 4:13"],
+["Let all that you do be done in love.","1 Corinthians 16:14"],
+["The fruit of the Spirit is love, joy, peace, patience, kindness, generosity, faithfulness, gentleness, and self-control.","Galatians 5:22-23"],
+["Be strong and courageous; do not be frightened or dismayed, for the Lord your God is with you wherever you go.","Joshua 1:9"],
+["For God so loved the world that he gave his only Son, so that everyone who believes in him may not perish but may have eternal life.","John 3:16"],
+["I am the good shepherd. The good shepherd lays down his life for the sheep.","John 10:11"],
+["Peace I leave with you; my peace I give to you.","John 14:27"],
+["And we know that all things work together for good for those who love God.","Romans 8:28"],
+["Do not worry about tomorrow, for tomorrow will bring worries of its own.","Matthew 6:34"],
+["Come to me, all you that are weary and are carrying heavy burdens, and I will give you rest.","Matthew 11:28"],
+["Let your light shine before others, so that they may see your good works and give glory to your Father in heaven.","Matthew 5:16"],
+["The Lord bless you and keep you; the Lord make his face to shine upon you, and be gracious to you.","Numbers 6:24-25"],
+["Give thanks to the Lord, for he is good; his steadfast love endures forever.","Psalm 107:1"],
+["O taste and see that the Lord is good; happy are those who take refuge in him.","Psalm 34:8"],
+["Faith is the assurance of things hoped for, the conviction of things not seen.","Hebrews 11:1"],
+["Draw near to God, and he will draw near to you.","James 4:8"],
+["Cast all your anxiety on him, because he cares for you.","1 Peter 5:7"],
+["God is our refuge and strength, a very present help in trouble.","Psalm 46:1"]];
+var FALLBACK=[["Morning Psalms","Psalms 90; 149"],["First Reading","Isaiah 11:10-16"],["Second Reading","Revelation 20:1-10"],["Gospel Reading","John 5:30-47"],["Evening Psalms","Psalms 80; 72"]];
+var cur=new Date();cur.setHours(12,0,0,0);
+function fmt(d){return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")}
+function verseFor(d){var s=new Date(d.getFullYear(),0,0);return VERSES[Math.floor((d-s)/864e5)%VERSES.length]}
+function esc(s){return s.replace(/&/g,"&amp;").replace(/</g,"&lt;")}
+function render(d,sections,note){
+ var v=verseFor(d);
+ document.getElementById("dateline").textContent=d.toLocaleDateString("en-US",{weekday:"long",year:"numeric",month:"long",day:"numeric"});
+ document.getElementById("picker").value=fmt(d);
+ var h='<section class="card verse"><div class="label">Verse of the Day</div><blockquote>&ldquo;'+esc(v[0])+'&rdquo;</blockquote><cite>— '+esc(v[1])+'</cite></section>';
+ if(note)h+='<div id="status">'+esc(note)+'</div>';
+ sections.forEach(function(s){h+='<section class="card reading"><h2>'+esc(s[0])+'</h2>'+s[1]+'</section>'});
+ document.getElementById("main").innerHTML=h;
+}
+function parseReadings(html){
+ var doc=new DOMParser().parseFromString(html,"text/html");
+ var heads=["Morning Psalms","First Reading","Second Reading","Gospel Reading","Evening Psalms"];
+ var marks=[];
+ Array.prototype.forEach.call(doc.body.querySelectorAll("*"),function(n){
+   if(n.children.length>3)return;
+   var t=(n.textContent||"").trim();
+   heads.forEach(function(hd){if(t.indexOf(hd)===0&&t.length<90)marks.push({label:t,el:n})});
+ });
+ var seen={},uniq=[];
+ marks.forEach(function(m){var k=m.label.split(" ").slice(0,2).join(" ");if(!seen[k]){seen[k]=1;uniq.push(m)}});
+ var out=[];
+ uniq.forEach(function(m,i){
+   var end=uniq[i+1]?uniq[i+1].el:null,parts=[];
+   var walker=doc.createTreeWalker(doc.body,NodeFilter.SHOW_ELEMENT),started=false,count=0;
+   while(walker.nextNode()){
+     var e=walker.currentNode;
+     if(e===m.el){started=true;continue}
+     if(!started)continue;
+     if(end&&e===end)break;
+     if(e.tagName==="P"||(e.classList&&e.classList.contains("reading"))){
+       var t=(e.textContent||"").trim().replace(/\s+/g," ");
+       if(t&&parts.indexOf(t)<0)parts.push(t);
+     }
+     if(++count>4000)break;
+   }
+   var body=parts.slice(0,60).map(function(t){return "<p>"+esc(t)+"</p>"}).join("");
+   if(body)out.push([m.label,body]);
+ });
+ return out;
+}
+function load(d){
+ cur=d;
+ document.getElementById("main").innerHTML='<div id="status">Loading readings&hellip;</div>';
+ document.getElementById("dateline").textContent=d.toLocaleDateString("en-US",{weekday:"long",year:"numeric",month:"long",day:"numeric"});
+ document.getElementById("picker").value=fmt(d);
+ var url="https://pma.pcusa.org/devotion/daily/"+d.getFullYear()+"/"+String(d.getMonth()+1).padStart(2,"0")+"/"+String(d.getDate()).padStart(2,"0")+"/";
+ var proxies=["https://api.allorigins.win/raw?url="+encodeURIComponent(url),"https://api.codetabs.com/v1/proxy?quest="+encodeURIComponent(url)];
+ function attempt(i){
+   if(i>=proxies.length){
+     render(d,FALLBACK.map(function(s){return [s[0],"<p>"+esc(s[1])+"</p>"]}),"Couldn't load the full text just now — here are the day's passages.");
+     return;
+   }
+   fetch(proxies[i]).then(function(r){if(!r.ok)throw 0;return r.text()}).then(function(html){
+     var secs=parseReadings(html);if(!secs.length)throw 0;render(d,secs,"");
+   }).catch(function(){attempt(i+1)});
+ }
+ attempt(0);
+}
+document.getElementById("prev").onclick=function(){var d=new Date(cur);d.setDate(d.getDate()-1);load(d)};
+document.getElementById("next").onclick=function(){var d=new Date(cur);d.setDate(d.getDate()+1);load(d)};
+document.getElementById("today").onclick=function(){var d=new Date();d.setHours(12,0,0,0);load(d)};
+document.getElementById("picker").onchange=function(e){var p=e.target.value.split("-");if(p.length===3)load(new Date(+p[0],+p[1]-1,+p[2],12))};
+document.getElementById("textsize").onclick=function(){document.body.classList.toggle("big")};
+load(cur);
+</script>
+</body>
+</html>
