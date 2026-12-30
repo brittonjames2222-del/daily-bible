@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Driving Through History</title>
+<meta name="description" content="GPS history guide that narrates historical markers and historic places along your driving route.">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--bg:#12241c;--card:#1b3529;--card2:#234434;--ink:#f5efe0;--muted:#c9bfa5;--accent:#e3b94e;--accent-ink:#241a05;--bad:#ff9a8a;--good:#9fe6b8}
+*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:17px;line-height:1.45}
+.wrap{max-width:860px;margin:0 auto;padding:14px 14px 90px}
+h1{font-size:30px;margin:8px 0 2px}h2{font-size:22px;margin:4px 0 8px}h3{margin:14px 0 6px}
+.card{background:var(--card);border:1px solid #ffffff22;border-radius:18px;padding:16px;margin:14px 0}
+button{background:var(--accent);color:var(--accent-ink);border:0;border-radius:14px;padding:14px 20px;font-size:17px;font-weight:700;cursor:pointer;min-height:52px}
+button.ghost{background:transparent;color:var(--ink);border:1.5px solid #ffffff55}
+button.small{padding:9px 14px;min-height:44px;font-size:15px}
+button:disabled{opacity:.5}
+input,select,textarea{width:100%;padding:14px;border-radius:12px;border:1.5px solid #ffffff44;background:#0d1d16;color:var(--ink);font-size:17px;margin:6px 0 12px}
+label{font-weight:700}
+.muted{color:var(--muted)} .small{font-size:14px} .bad{color:var(--bad)} .good{color:var(--good)}
+#map{height:380px;border-radius:16px;z-index:1;background:#2a4a39}
+.tabs{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+.tabs button{background:var(--card2);color:var(--ink);padding:10px 14px;min-height:46px}
+.tabs button.on{background:var(--accent);color:var(--accent-ink)}
+.spot{background:var(--card);border:1px solid #ffffff22;border-radius:16px;padding:14px;margin:10px 0}
+.badge{display:inline-block;background:#ffffff22;border-radius:999px;padding:2px 10px;font-size:13px;margin-right:6px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.suggest{position:relative}.suggest ul{position:absolute;left:0;right:0;top:100%;background:#0d1d16;border:1.5px solid #ffffff44;border-radius:12px;list-style:none;margin:-8px 0 0;padding:6px;z-index:50;max-height:260px;overflow:auto}
+.suggest li{padding:12px;border-radius:10px;cursor:pointer}.suggest li:hover{background:var(--card2)}
+#toast{position:fixed;left:14px;right:14px;bottom:18px;background:#000e;color:#fff;padding:14px 18px;border-radius:14px;z-index:200;display:none;font-size:16px}
+.sheet{position:fixed;inset:0;background:#000a;z-index:100;display:none;overflow:auto;padding:16px}
+.sheet .box{background:var(--card);border-radius:20px;padding:20px;max-width:760px;margin:20px auto}
+.progress{height:10px;background:#ffffff22;border-radius:99px;overflow:hidden}.progress div{height:100%;background:var(--accent);width:0%}
+body.driving{font-size:22px}body.driving button{font-size:22px;padding:20px 26px}body.driving .hide-drive{display:none}
+a{color:var(--accent)} img.photo{width:100%;border-radius:14px;max-height:340px;object-fit:cover}
+code{background:#0008;padding:2px 6px;border-radius:6px;word-break:break-all}
+pre{white-space:pre-wrap;word-break:break-word;background:#0008;padding:12px;border-radius:12px;font-size:13px}
+</style></head><body>
+<div class="wrap">
+<div id="banner" class="card" style="display:none"></div>
+<h1 id="appTitle">Driving Through History</h1>
+<p class="muted" id="tagline">Historical markers &amp; historic places along your drive, narrated aloud.</p>
+<div class="row">
+<button id="accountBtn" class="ghost small">Account</button>
+<button id="settingsBtn" class="ghost small">Settings</button>
+<button id="driveModeBtn" class="ghost small">Driving mode</button>
+<span id="who" class="muted small"></span>
+</div>
+
+<div class="card">
+<h2>Drive with GPS</h2>
+<p class="muted" id="gpsStatus">GPS is off. Start a drive to order stories by where you actually are. Set everything up while parked — don't tap while driving.</p>
+<div class="row"><button id="startDrive">Start drive</button><button id="stopDrive" class="ghost" style="display:none">Stop drive</button></div>
+</div>
+
+<div class="card hide-drive">
+<h2>Plan a route</h2>
+<p class="muted">Driving route, distance and drive time — with every historical spot along the way, in order.</p>
+<label>Start</label><div class="suggest"><input id="startIn" placeholder="Town, address, or landmark" autocomplete="off"><ul id="startSug" style="display:none"></ul></div>
+<label>Destination</label><div class="suggest"><input id="destIn" placeholder="Where are you headed?" autocomplete="off"><ul id="destSug" style="display:none"></ul></div>
+<div class="row"><button id="planBtn">Plan route</button><button id="swapBtn" class="ghost">Swap start and destination</button></div>
+<p id="routeInfo" class="muted"></p>
+<div class="row" id="gmapsRow" style="display:none"><a id="gmapsLink" target="_blank" rel="noopener"><button class="small">Open route in Google Maps (history stops)</button></a></div>
+</div>
+
+<div class="card hide-drive">
+<h2>Browse an area</h2>
+<label>Town or ZIP code</label><div class="suggest"><input id="browseIn" placeholder="e.g. Gettysburg or 45342" autocomplete="off"><ul id="browseSug" style="display:none"></ul></div>
+<button id="browseBtn">Find history there</button>
+</div>
+
+<div class="card">
+<h2 id="areaTitle">Gettysburg, Pennsylvania (demo)</h2>
+<p class="muted" id="areaInfo">Loading historical spots…</p>
+<div id="map" role="application" aria-label="Map of historical spots"></div>
+<p class="small muted" id="prefetchInfo"></p>
+<div class="progress" id="prefetchBar" style="display:none"><div></div></div>
+<div class="tabs" id="tabs"></div>
+<div id="list"></div>
+<button id="moreBtn" class="ghost" style="display:none">Show more</button>
+</div>
+
+<p class="small muted" id="footer">Historical data from OpenStreetMap, Wikipedia/Wikidata, and public sources. Stories attach only on a verified name + location match. Location is used only in this app to find and order nearby history.</p>
+</div>
+
+<div class="sheet" id="sheet"><div class="box" id="sheetBox"></div></div>
+<div id="toast" role="status"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function toast(m){const t=$("toast");t.textContent=m;t.style.display="block";clearTimeout(t._h);t._h=setTimeout(()=>t.style.display="none",4200)}
+/* ---------- backend (Firebase Realtime Database REST) ---------- */
+const DB="https://jarvis-relay-britton-default-rtdb.firebaseio.com/pair/6ad323bd2429209577a18045f";
+async function dbGet(p){try{const r=await fetch(DB+"/"+p+".json");if(!r.ok)return null;return await r.json()}catch(e){return null}}
+async function dbPut(p,v){const r=await fetch(DB+"/"+p+".json",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(v)});if(!r.ok)throw new Error("save failed ("+r.status+")");return r.json()}
+async function dbPatch(p,v){const r=await fetch(DB+"/"+p+".json",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(v)});if(!r.ok)throw new Error("save failed ("+r.status+")");return r.json()}
+async function dbPost(p,v){const r=await fetch(DB+"/"+p+".json",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(v)});if(!r.ok)throw new Error("save failed");return r.json()}
+async function sha(t){const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(t));return[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("")}
+const rand=n=>[...crypto.getRandomValues(new Uint8Array(n))].map(x=>x.toString(16).padStart(2,"0")).join("");
+/* ---------- state ---------- */
+let settings=JSON.parse(localStorage.getItem("dth-settings")||"{}");
+settings=Object.assign({radiusMi:5,length:"deep",rate:0.95,voice:"aria",autoplay:true,triggerMi:0.35,units:"mi"},settings);
+let me=JSON.parse(localStorage.getItem("dth-me")||"null"); // {username,role}
+let config={title:"Driving Through History",banner:"",accent:"#e3b94e",tabs:null,defaults:{}};
+let spots=[],tab="all",shown=25,center={lat:39.8309,lon:-77.2311,label:"Gettysburg, Pennsylvania (demo)"};
+let routePts=null,routeInfo=null,gpsWatch=null,myPos=null,passed=new Set(),listened=new Set(JSON.parse(localStorage.getItem("dth-listened")||"[]"));
+let storyCache={},customSpots={},overrides={},hiddenSpots={};
+const saveSettings=()=>{localStorage.setItem("dth-settings",JSON.stringify(settings));if(me)dbPatch("accounts/"+key(me.username),{settings}).catch(()=>{})};
+const key=u=>u.toLowerCase().replace(/[^a-z0-9._-]/g,"_");
+const distMi=(a,b,c,d)=>{const R=3958.8,t=x=>x*Math.PI/180;const h=Math.sin(t(c-a)/2)**2+Math.cos(t(a))*Math.cos(t(c))*Math.sin(t(d-b)/2)**2;return 2*R*Math.asin(Math.sqrt(h))};
+const fmtD=mi=>settings.units==="km"?(mi*1.609).toFixed(1)+" km":mi.toFixed(1)+" mi";
+/* ---------- map ---------- */
+let map=null,pinLayer=null,routeLine=null,meMarker=null;
+function initMap(){try{map=L.map("map").setView([center.lat,center.lon],13);L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{attribution:"© OpenStreetMap contributors",maxZoom:19}).addTo(map);pinLayer=L.layerGroup().addTo(map)}catch(e){$("map").innerHTML="<p style='padding:16px'>Map couldn't load — the list below still works.</p>"}}
+function drawPins(){if(!map||!pinLayer)return;pinLayer.clearLayers();spots.slice(0,150).forEach(s=>{const m=L.circleMarker([s.lat,s.lon],{radius:7,color:s.kind==="place"?"#7fd4ff":"#e3b94e",weight:2,fillOpacity:.85}).addTo(pinLayer);m.bindTooltip(s.name);m.on("click",()=>openSpot(s))});
+ if(routeLine){routeLine.remove();routeLine=null} if(routePts&&routePts.length){routeLine=L.polyline(routePts,{color:"#e3b94e",weight:5}).addTo(map);map.fitBounds(routeLine.getBounds(),{padding:[30,30]})} else map.setView([center.lat,center.lon],spots.length?12:13);
+ if(myPos){if(meMarker)meMarker.setLatLng([myPos.lat,myPos.lon]);else meMarker=L.circleMarker([myPos.lat,myPos.lon],{radius:9,color:"#fff",fillColor:"#3b82f6",fillOpacity:1}).addTo(map).bindTooltip("You")}}
+/* ---------- data: spots ---------- */
+async function loadShared(){const[cs,ov,hd,cfg]=await Promise.all([dbGet("customSpots"),dbGet("overrides"),dbGet("hidden"),dbGet("config")]);
+ customSpots=cs||{};overrides=ov||{};hiddenSpots=hd||{};
+ if(cfg&&typeof cfg==="object"){config=Object.assign(config,cfg);applyConfig()}}
+function applyConfig(){if(config.title){$("appTitle").textContent=config.title;document.title=config.title}
+ if(config.banner){$("banner").style.display="block";$("banner").innerHTML="<b>"+esc(config.banner)+"</b>"}
+ if(config.accent&&/^#[0-9a-f]{6}$/i.test(config.accent))document.documentElement.style.setProperty("--accent",config.accent);
+ if(config.tagline)$("tagline").textContent=config.tagline; if(config.footer)$("footer").textContent=config.footer}
+async function fetchSpots(lat,lon,radiusMi){
+ const r=Math.round(radiusMi*1609);
+ const q=`[out:json][timeout:25];(node["historic"](around:${r},${lat},${lon});way["historic"](around:${r},${lat},${lon});node["tourism"="museum"](around:${r},${lat},${lon}););out center tags 400;`;
+ const mirrors=["https://overpass-api.de/api/interpreter","https://overpass.kumi.systems/api/interpreter"];
+ let data=null;
+ for(const m of mirrors){try{const res=await fetch(m,{method:"POST",body:"data="+encodeURIComponent(q)});if(res.ok){data=await res.json();break}}catch(e){}}
+ let out=[];
+ if(data&&data.elements){const seen=new Set();
+  for(const el of data.elements){const t=el.tags||{};const la=el.lat??el.center?.lat,lo=el.lon??el.center?.lon;if(la==null||lo==null)continue;
+   const name=t.name||t["name:en"]||"";if(!name)continue;
+   const id="osm-"+el.type+"-"+el.id;if(seen.has(id))continue;seen.add(id);
+   const kind=(t.historic==="memorial"||t.historic==="monument"||t.historic==="plaque"||t.historic==="boundary_stone"||t.historic==="milestone")?"marker":"place";
+   out.push({id,name,lat:la,lon:lo,kind,tags:t,dist:distMi(lat,lon,la,lo)})}}
+ // custom/editor spots + overrides + hidden
+ for(const[id,s]of Object.entries(customSpots)){if(s&&s.name&&s.lat!=null){const d=distMi(lat,lon,s.lat,s.lon);if(d<=radiusMi*1.5)out.push({id:"custom-"+id,name:s.name,lat:s.lat,lon:s.lon,kind:s.kind||"place",tags:{description:s.description||"",inscription:s.inscription||""},dist:d,featured:!!s.featured,custom:true})}}
+ out=out.filter(s=>!hiddenSpots[s.id]);
+ out.forEach(s=>{const o=overrides[s.id];if(o){if(o.name)s.name=o.name;if(o.featured)s.featured=true}});
+ out.sort((a,b)=>(b.featured-a.featured)||(a.dist-b.dist));
+ // dedupe same name+nearby
+ const dd=[];for(const s of out){if(dd.some(x=>x.name.toLowerCase()===s.name.toLowerCase()&&distMi(x.lat,x.lon,s.lat,s.lon)<0.05))continue;dd.push(s)}
+ return dd}
+async function loadArea(lat,lon,label,record=true){
+ center={lat,lon,label};routePts=null;routeInfo=null;$("gmapsRow").style.display="none";$("routeInfo").textContent="";
+ $("areaTitle").textContent=label;$("areaInfo").textContent="Finding history around here…";shown=25;tab="all";
+ spots=await fetchSpots(lat,lon,settings.radiusMi);
+ renderAll();prefetch();
+ if(record)addHistory({type:"browse",label,lat,lon,ts:Date.now()})}
+/* ---------- geocode / autocomplete (Photon) ---------- */
+async function geocode(q){try{const r=await fetch("https://photon.komoot.io/api/?limit=6&lang=en&q="+encodeURIComponent(q)+(myPos?`&lat=${myPos.lat}&lon=${myPos.lon}`:""));const j=await r.json();
+ return(j.features||[]).map(f=>({label:[f.properties.name,f.properties.city,f.properties.state,f.properties.country].filter(Boolean).join(", "),lat:f.geometry.coordinates[1],lon:f.geometry.coordinates[0]}))}catch(e){return[]}}
+function autocomplete(inputId,listId,onPick){const inp=$(inputId),ul=$(listId);let timer=null;
+ inp.addEventListener("input",()=>{inp._pick=null;clearTimeout(timer);const q=inp.value.trim();if(q.length<3){ul.style.display="none";return}
+  timer=setTimeout(async()=>{const res=await geocode(q);if(!res.length){ul.style.display="none";return}
+   ul.innerHTML=res.map((r,i)=>`<li data-i="${i}">${esc(r.label)}${myPos?` <span class="muted small">(${fmtD(distMi(myPos.lat,myPos.lon,r.lat,r.lon))})</span>`:""}</li>`).join("");
+   ul.style.display="block";ul.querySelectorAll("li").forEach(li=>li.onclick=()=>{const r=res[+li.dataset.i];inp.value=r.label;inp._pick=r;ul.style.display="none";if(onPick)onPick(r)})},280)});
+ document.addEventListener("click",e=>{if(!ul.contains(e.target)&&e.target!==inp)ul.style.display="none"})}
+async function resolvePlace(inp){if(inp._pick)return inp._pick;const q=inp.value.trim();if(!q)return null;
+ if(/^\d{5}$/.test(q)){const r=await geocode(q+", USA");return r[0]||null}
+ const r=await geocode(q);return r[0]||null}
+/* ---------- route (OSRM) ---------- */
+async function planRoute(){const a=await resolvePlace($("startIn")),b=await resolvePlace($("destIn"));
+ if(!a||!b){toast("Pick a start and destination from the suggestions.");return}
+ $("routeInfo").textContent="Planning route and finding history along it…";
+ try{const r=await fetch(`https://router.project-osrm.org/route/v1/driving/${a.lon},${a.lat};${b.lon},${b.lat}?overview=full&geometries=geojson`);
+  const j=await r.json();const route=j.routes&&j.routes[0];if(!route)throw new Error("no route");
+  routePts=route.geometry.coordinates.map(c=>[c[1],c[0]]);
+  const miles=route.distance/1609,min=Math.round(route.duration/60);
+  routeInfo={from:a,to:b,miles,min};
+  $("routeInfo").textContent=`${a.label} → ${b.label}: ${fmtD(miles)}, about ${min} min drive.`;
+  // sample points along route, gather spots in corridor
+  const samples=[];const step=Math.max(1,Math.floor(routePts.length/14));
+  for(let i=0;i<routePts.length;i+=step)samples.push(routePts[i]);
+  let all=[];for(const[la,lo]of samples){all=all.concat(await fetchSpots(la,lo,Math.max(3,settings.radiusMi)))}
+  const seen=new Set();all=all.filter(s=>{if(seen.has(s.id))return false;seen.add(s.id);return true});
+  // order along route: nearest route point index
+  all.forEach(s=>{let best=1e18,bi=0;routePts.forEach((p,i)=>{const d=distMi(s.lat,s.lon,p[0],p[1]);if(d<best){best=d;bi=i}});s.alongIdx=bi;s.offRoute=best;s.dist=distMi(a.lat,a.lon,s.lat,s.lon)});
+  all=all.filter(s=>s.offRoute<=settings.radiusMi).sort((x,y)=>x.alongIdx-y.alongIdx);
+  spots=all;center={lat:a.lat,lon:a.lon,label:a.label+" → "+b.label};
+  $("areaTitle").textContent="Along your route";shown=25;tab="ahead";renderAll();prefetch();
+  const stops=all.slice(0,9).map(s=>s.lat+","+s.lon).join("|");
+  $("gmapsLink").href=`https://www.google.com/maps/dir/?api=1&origin=${a.lat},${a.lon}&destination=${b.lat},${b.lon}&travelmode=driving`+(stops?`&waypoints=${encodeURIComponent(stops)}`:"");
+  $("gmapsRow").style.display="flex";
+  addHistory({type:"route",label:a.label+" → "+b.label,miles:Math.round(miles*10)/10,min,ts:Date.now(),from:a,to:b});
+ }catch(e){$("routeInfo").textContent="Couldn't plan that route. Check the places and try again."}}
+/* ---------- stories (Wikipedia/Wikidata, strict match) ---------- */
+const norm=s=>s.toLowerCase().replace(/[^a-z0-9 ]/g," ").split(/\s+/).filter(w=>w.length>2&&!["the","and","historic","historical","marker","memorial","monument","house","site"].includes(w));
+async function wikiStory(spot){
+ const t=spot.tags||{};
+ let title=null;
+ if(t.wikipedia){const p=t.wikipedia.split(":");title=p.slice(1).join(":")||p[0]}
+ if(!title){try{const r=await fetch(`https://en.wikipedia.org/w/api.php?action=query&list=geosearch&gscoord=${spot.lat}|${spot.lon}&gsradius=800&gslimit=10&format=json&origin=*`);
+   const j=await r.json();const words=norm(spot.name);
+   for(const g of(j.query?.geosearch||[])){const gw=norm(g.title);const hit=words.filter(w=>gw.includes(w)).length;
+    if(words.length&&hit>=Math.min(2,words.length)){title=g.title;break}}}catch(e){}}
+ if(!title)return null;
+ try{const r=await fetch("https://en.wikipedia.org/w/api.php?action=query&prop=extracts|pageimages&explaintext=1&exsectionformat=plain&piprop=original&titles="+encodeURIComponent(title)+"&format=json&origin=*");
+  const j=await r.json();const page=Object.values(j.query.pages)[0];if(!page||!page.extract)return null;
+  let text=page.extract.replace(/\n==+ ([^=]+) ==+/g,"\n\n$1. ").replace(/\n{3,}/g,"\n\n").trim();
+  const words=text.split(/\s+/).length;
+  const cap=settings.length==="short"?450:settings.length==="standard"?1100:2600;
+  if(words>cap)text=text.split(/\s+/).slice(0,cap).join(" ")+"…";
+  return{kind:"story",title:page.title,text,photo:page.original?.source||null,source:"https://en.wikipedia.org/wiki/"+encodeURIComponent(page.title.replace(/ /g,"_"))}}catch(e){return null}}
+async function getStory(spot){
+ const ck=spot.id+"|"+settings.length;if(storyCache[ck])return storyCache[ck];
+ const o=overrides[spot.id];
+ if(o&&o.story){const s={kind:"editor",title:spot.name,text:o.story,photo:o.photo||null,source:null};storyCache[ck]=s;return s}
+ let s=await wikiStory(spot);
+ if(!s){const t=spot.tags||{};const facts=[];
+  if(t.inscription)facts.push("The marker reads: "+t.inscription);
+  if(t.description)facts.push(t.description);
+  if(t.start_date)facts.push("Dating to "+t.start_date+".");
+  if(t["heritage:operator"]||t.heritage)facts.push("Listed as a heritage site"+(t["ref:nrhp"]?", National Register reference "+t["ref:nrhp"]:"")+".");
+  if(t.architect)facts.push("Architect: "+t.architect+"."); if(t.artist)facts.push("Artist: "+t.artist+".");
+  if(t.old_name)facts.push("Formerly known as "+t.old_name+".");
+  if(facts.length)s={kind:t.inscription?"inscription":"facts",title:spot.name,text:spot.name+". "+facts.join(" "),photo:null,source:"https://www.openstreetmap.org/"+spot.id.replace("osm-","").replace("-", "/")};
+  else s={kind:"none",title:spot.name,text:"",photo:null,source:null}}
+ if(o&&o.appendStory&&s.text)s.text+="\n\n"+o.appendStory;
+ storyCache[ck]=s;return s}
+async function prefetch(){const list=spots.slice(0,30);if(!list.length)return;
+ $("prefetchBar").style.display="block";let done=0,ready=0;
+ const queue=[...list];
+ async function worker(){while(queue.length){const s=queue.shift();const st=await getStory(s);done++;if(st.text)ready++;
+  $("prefetchInfo").textContent=`Researching ahead: ${ready} of ${list.length} upcoming stories ready — Listen starts instantly.`;
+  $("prefetchBar").firstElementChild.style.width=(done/list.length*100)+"%";renderBadges()}}
+ await Promise.all([worker(),worker()]);
+ $("prefetchInfo").textContent=`Narration ready: ${ready} of ${list.length} upcoming spots have a story${ready<list.length?` (${list.length-ready} with no verified info yet)`:""}.`}
+function renderBadges(){document.querySelectorAll("[data-badge]").forEach(el=>{const s=spots.find(x=>x.id===el.dataset.badge);if(!s)return;
+ const st=storyCache[s.id+"|"+settings.length];el.textContent=!st?"Researching…":st.kind==="story"?"Full story":st.kind==="editor"?"Editor story":st.kind==="inscription"?"Marker inscription":st.kind==="facts"?"Verified facts":"No info yet"})}
+/* ---------- narration ---------- */
+let audioEl=null,speaking=false,currentSpot=null;
+function chunks(text){const sents=text.replace(/\s+/g," ").match(/[^.!?]+[.!?]+/g)||[text];const out=[];let cur="";
+ for(const s of sents){if((cur+" "+s).length>180){if(cur)out.push(cur.trim());cur=s}else cur+=" "+s}if(cur.trim())out.push(cur.trim());return out}
+function stopSpeak(){speaking=false;if(audioEl){audioEl.pause();audioEl=null}if(window.speechSynthesis)speechSynthesis.cancel();updateListenBtns()}
+async function speak(spot){stopSpeak();currentSpot=spot;const st=await getStory(spot);
+ if(!st.text){toast("No verified story for this spot yet.");return}
+ speaking=true;updateListenBtns();const parts=chunks(st.title+". "+st.text);let i=0;
+ const done=()=>{speaking=false;updateListenBtns();listened.add(spot.id);localStorage.setItem("dth-listened",JSON.stringify([...listened]));
+  addHistory({type:"listened",label:spot.name,ts:Date.now()});renderList()};
+ const next=()=>{if(!speaking)return;if(i>=parts.length){done();return}
+  const part=parts[i++];
+  // natural female voice via Google TTS, device voice fallback
+  audioEl=new Audio("https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=en&q="+encodeURIComponent(part));
+  audioEl.playbackRate=settings.rate;
+  audioEl.onended=next;
+  audioEl.onerror=()=>{if(!window.speechSynthesis){next();return}
+   const u=new SpeechSynthesisUtterance(part);u.rate=settings.rate;
+   const vs=speechSynthesis.getVoices().filter(v=>v.lang.startsWith("en"));
+   u.voice=vs.sort((a,b)=>scoreVoice(b)-scoreVoice(a))[0]||null;u.onend=next;u.onerror=next;speechSynthesis.speak(u)};
+  audioEl.play().catch(()=>audioEl.onerror&&audioEl.onerror())};
+ next()}
+function scoreVoice(v){let s=0;const n=v.name.toLowerCase();
+ if(/natural|neural|premium|enhanced/.test(n))s+=50;if(/google us english/.test(n))s+=40;
+ if(/aria|jenny|emma|samantha|zira|female/.test(n))s+=20;if(/en[-_]us/.test(v.lang))s+=10;return s}
+function updateListenBtns(){document.querySelectorAll("[data-listen]").forEach(b=>{b.textContent=(speaking&&currentSpot&&b.dataset.listen===currentSpot.id)?"Stop":"Listen"})}
+/* ---------- rendering ---------- */
+const TABS=[["all","All"],["ahead","Ahead"],["marker","Historical Markers"],["place","Historic Places"],["passed","Passed"],["replay","Replay"],["awards","Awards"]];
+function tabSpots(){if(tab==="all"||tab==="ahead")return spots.filter(s=>!passed.has(s.id));
+ if(tab==="marker")return spots.filter(s=>s.kind==="marker");if(tab==="place")return spots.filter(s=>s.kind==="place");
+ if(tab==="passed")return spots.filter(s=>passed.has(s.id));if(tab==="replay")return spots.filter(s=>listened.has(s.id));return[]}
+function renderTabs(){$("tabs").innerHTML=TABS.map(([k,l])=>{const n=k==="awards"?listened.size:tabCount(k);
+ return`<button data-tab="${k}" class="${tab===k?"on":""}">${esc((config.tabs&&config.tabs[k])||l)} ${n}</button>`}).join("");
+ $("tabs").querySelectorAll("button").forEach(b=>b.onclick=()=>{tab=b.dataset.tab;shown=25;renderAll()})}
+function tabCount(k){const keep=tab;tab=k;const n=k==="awards"?0:tabSpots().length;tab=keep;return n}
+function renderList(){const list=tabSpots();
+ $("areaInfo").textContent=spots.length?`${spots.length} historical spots shown within ${fmtD(settings.radiusMi)} · showing ${Math.min(shown,list.length)} of ${list.length} in this tab.`:"No historical spots found here. Try a bigger radius in Settings or another town.";
+ if(tab==="awards"){$("list").innerHTML=`<div class="spot"><h3>Awards</h3><p>Stories listened: <b>${listened.size}</b></p>
+  <p>${listened.size>=1?"🏅 First story":"🔒 First story — listen to 1 story"}</p>
+  <p>${listened.size>=10?"🏅 Explorer":"🔒 Explorer — listen to 10 stories"}</p>
+  <p>${listened.size>=25?"🏅 Historian":"🔒 Historian — listen to 25 stories"}</p></div>`;$("moreBtn").style.display="none";return}
+ if(!list.length){$("list").innerHTML=`<div class="spot"><p class="muted">Nothing here yet.</p></div>`;$("moreBtn").style.display="none";return}
+ $("list").innerHTML=list.slice(0,shown).map(s=>`<div class="spot">
+  <h3 style="margin-top:0">${esc(s.name)} ${s.featured?"⭐":""}</h3>
+  <span class="badge">${s.kind==="marker"?"Historical marker":"Historic place"}</span>
+  <span class="badge" data-badge="${esc(s.id)}">Researching…</span>
+  <span class="badge">${fmtD(s.dist)} away</span>${s.offRoute!=null?`<span class="badge">${fmtD(s.offRoute)} off route</span>`:""}
+  ${listened.has(s.id)?'<span class="badge">Listened ✓</span>':""}
+  <div class="row" style="margin-top:10px">
+   <button class="small" data-listen="${esc(s.id)}">Listen</button>
+   <button class="small ghost" data-open="${esc(s.id)}">Story</button>
+   <a target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lon}&travelmode=driving"><button class="small ghost">Directions</button></a>
+  </div></div>`).join("");
+ $("moreBtn").style.display=list.length>shown?"block":"none";
+ $("list").querySelectorAll("[data-listen]").forEach(b=>b.onclick=()=>{const s=spots.find(x=>x.id===b.dataset.listen);
+  if(speaking&&currentSpot&&currentSpot.id===s.id)stopSpeak();else speak(s)});
+ $("list").querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>openSpot(spots.find(x=>x.id===b.dataset.open)));
+ renderBadges();updateListenBtns()}
+function renderAll(){renderTabs();renderList();drawPins()}
+/* ---------- spot sheet ---------- */
+function showSheet(html){$("sheetBox").innerHTML=html;$("sheet").style.display="block";window.scrollTo(0,0)}
+function hideSheet(){$("sheet").style.display="none"}
+$("sheet").addEventListener("click",e=>{if(e.target.id==="sheet")hideSheet()});
+async function openSpot(s){if(!s)return;currentSpot=s;
+ showSheet(`<h2>${esc(s.name)}</h2><p class="muted">Researching verified story…</p>`);
+ const st=await getStory(s);const mins=st.text?Math.max(1,Math.round(st.text.split(/\s+/).length/145)):0;
+ showSheet(`<h2>${esc(s.name)}</h2>
+ ${st.photo?`<img class="photo" src="${esc(st.photo)}" alt="">`:""}
+ <p><span class="badge">${s.kind==="marker"?"Historical marker":"Historic place"}</span>
+ <span class="badge">${fmtD(s.dist)} away</span>${mins?`<span class="badge">about ${mins} min listen</span>`:""}</p>
+ <p class="small muted">Coordinates ${s.lat.toFixed(5)}, ${s.lon.toFixed(5)}</p>
+ ${st.text?st.text.split(/\n\n+/).map(p=>`<p>${esc(p)}</p>`).join(""):'<p class="muted">No verified story found for this spot yet.</p>'}
+ ${st.source?`<p class="small">Source: <a target="_blank" rel="noopener" href="${esc(st.source)}">${esc(st.source)}</a></p>`:""}
+ <div class="row">
+  <button id="sheetListen">${speaking&&currentSpot.id===s.id?"Stop":"Listen"}</button>
+  <a target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lon}&travelmode=driving"><button class="ghost">Directions in Google Maps</button></a>
+  <button class="ghost" id="sheetClose">Close</button></div>
+ ${me&&(me.role==="editor"||me.role==="admin")?`<h3>Editor</h3><div class="row">
+  <button class="small ghost" id="edFeature">${s.featured?"Unfeature":"Feature"} spot</button>
+  <button class="small ghost" id="edHide">Hide spot</button>
+  <button class="small ghost" id="edStory">Edit story</button></div>`:""}`);
+ $("sheetClose").onclick=hideSheet;
+ $("sheetListen").onclick=()=>{if(speaking)stopSpeak();else speak(s);setTimeout(()=>openSpotRefresh(s),300)};
+ const ef=$("edFeature");if(ef)ef.onclick=async()=>{await dbPatch("overrides/"+s.id,{featured:!s.featured});await audit("feature",s.id);toast("Saved.");await loadShared();renderAll();hideSheet()};
+ const eh=$("edHide");if(eh)eh.onclick=async()=>{await dbPut("hidden/"+s.id,true);await audit("hide",s.id);toast("Spot hidden for everyone.");spots=spots.filter(x=>x.id!==s.id);renderAll();hideSheet()};
+ const es=$("edStory");if(es)es.onclick=()=>{showSheet(`<h2>Edit story — ${esc(s.name)}</h2>
+  <label>Story text (narrated instead of researched story)</label><textarea id="storyText" rows="10">${esc((overrides[s.id]||{}).story||"")}</textarea>
+  <div class="row"><button id="storySave">Save story</button><button class="ghost" id="storyBack">Back</button></div>`);
+  $("storyBack").onclick=()=>openSpot(s);
+  $("storySave").onclick=async()=>{await dbPatch("overrides/"+s.id,{story:$("storyText").value});await audit("story",s.id);
+   delete storyCache[s.id+"|"+settings.length];await loadShared();toast("Story saved for everyone.");openSpot(s)}}}
+function openSpotRefresh(s){if($("sheet").style.display==="block")openSpot(s)}
+async function audit(action,target){try{await dbPost("audit",{action,target,by:me?me.username:"guest",ts:Date.now()})}catch(e){}}
+/* ---------- GPS drive ---------- */
+$("startDrive").onclick=()=>{
+ if(!navigator.geolocation){$("gpsStatus").textContent="GPS isn't available in this browser. You can still browse by town or ZIP below.";return}
+ $("gpsStatus").textContent="Finding you… allow location if asked. Your location stays in this app.";
+ navigator.geolocation.getCurrentPosition(async pos=>{
+  myPos={lat:pos.coords.latitude,lon:pos.coords.longitude};
+  let label="Near you";try{const r=await fetch(`https://photon.komoot.io/reverse?lat=${myPos.lat}&lon=${myPos.lon}`);const j=await r.json();
+   const p=j.features?.[0]?.properties;if(p)label="Near "+[p.city||p.name,p.state].filter(Boolean).join(", ")}catch(e){}
+  $("startIn").value="Current location ("+label.replace("Near ","")+")";$("startIn")._pick={label:"Current location",lat:myPos.lat,lon:myPos.lon};
+  $("gpsStatus").textContent="GPS on — "+label+". Stories are ordered by distance; autoplay speaks when you get close.";
+  $("startDrive").style.display="none";$("stopDrive").style.display="inline-block";
+  await loadArea(myPos.lat,myPos.lon,label,false);
+  addHistory({type:"drive",label,ts:Date.now()});
+  gpsWatch=navigator.geolocation.watchPosition(p=>{myPos={lat:p.coords.latitude,lon:p.coords.longitude};
+   spots.forEach(s=>{s.dist=distMi(myPos.lat,myPos.lon,s.lat,s.lon);
+    if(s.dist<0.08&&!passed.has(s.id)){passed.add(s.id);addHistory({type:"passed",label:s.name,ts:Date.now()})}});
+   spots.sort((a,b)=>(b.featured-a.featured)||(a.dist-b.dist));renderAll();
+   if(settings.autoplay&&!speaking){const near=spots.find(s=>s.dist<=settings.triggerMi&&!listened.has(s.id)&&!passed.has(s.id)&&storyCache[s.id+"|"+settings.length]?.text);
+    if(near)speak(near)}},()=>{},{enableHighAccuracy:true,maximumAge:5000});
+ },err=>{$("gpsStatus").textContent=err.code===1?"Location was denied. Allow location in your browser settings, or browse by town/ZIP below — nothing else changed.":"Location is unavailable right now. Browse by town/ZIP below — nothing else changed."},
+ {enableHighAccuracy:true,timeout:15000})};
+$("stopDrive").onclick=()=>{if(gpsWatch!=null)navigator.geolocation.clearWatch(gpsWatch);gpsWatch=null;stopSpeak();
+ $("gpsStatus").textContent="Drive stopped.";$("startDrive").style.display="inline-block";$("stopDrive").style.display="none"};
+/* ---------- travel history ---------- */
+let historyPaused=localStorage.getItem("dth-history-paused")==="1";
+async function addHistory(entry){if(historyPaused)return;
+ if(me){try{await dbPost("history/"+key(me.username),entry)}catch(e){}}
+ else{const h=JSON.parse(localStorage.getItem("dth-history")||"[]");h.push(entry);localStorage.setItem("dth-history",JSON.stringify(h.slice(-200)))}}
+async function getHistory(){if(me){const h=await dbGet("history/"+key(me.username));return h?Object.entries(h).map(([id,v])=>({id,...v})).sort((a,b)=>b.ts-a.ts):[]}
+ return JSON.parse(localStorage.getItem("dth-history")||"[]").reverse()}
+/* ---------- accounts ---------- */
+async function signup(username,password){const k=key(username);const existing=await dbGet("accounts/"+k);
+ if(existing)throw new Error("That username is taken. Log in instead.");
+ const salt=rand(16),hash=await sha(salt+":"+password);
+ const role=username.toLowerCase()==="britton.james"?"admin":username.toLowerCase()==="chris.james"?"editor":"member";
+ await dbPut("accounts/"+k,{username,salt,hash,role,created:Date.now(),settings});
+ // merge guest history
+ const gh=JSON.parse(localStorage.getItem("dth-history")||"[]");for(const e of gh)await dbPost("history/"+k,e).catch(()=>{});
+ localStorage.removeItem("dth-history");
+ me={username,role};localStorage.setItem("dth-me",JSON.stringify(me));return me}
+async function login(username,password){const k=key(username);const a=await dbGet("accounts/"+k);
+ if(!a)throw new Error("No account with that username.");
+ if(await sha(a.salt+":"+password)!==a.hash)throw new Error("Wrong password.");
+ me={username:a.username,role:a.role};localStorage.setItem("dth-me",JSON.stringify(me));
+ if(a.settings){settings=Object.assign(settings,a.settings);saveSettings()}return me}
+function logout(){me=null;localStorage.removeItem("dth-me");renderWho();toast("Logged out. Guest mode still works.")}
+function renderWho(){$("who").textContent=me?`Signed in as ${me.username} (${me.role})`:"Guest"}
+async function accountSheet(){
+ if(!me){showSheet(`<h2>Account</h2>
+  <p class="muted">Optional account for this app only — saves your settings, travel history, and listened stories. Guest use always works.</p>
+  <label>Username</label><input id="au" autocomplete="username">
+  <label>Password</label><input id="ap" type="password" autocomplete="current-password">
+  <p class="small muted">Short passwords are allowed; under 8 characters is weak.</p>
+  <div class="row"><button id="doLogin">Log in</button><button class="ghost" id="doSignup">Create account</button><button class="ghost" id="aClose">Close</button></div>
+  <p class="bad" id="aErr"></p>`);
+  $("aClose").onclick=hideSheet;
+  $("doLogin").onclick=async()=>{try{await login($("au").value.trim(),$("ap").value);renderWho();toast("Welcome back, "+me.username);accountSheet()}catch(e){$("aErr").textContent=e.message}};
+  $("doSignup").onclick=async()=>{const u=$("au").value.trim(),p=$("ap").value;
+   if(u.length<3){$("aErr").textContent="Username needs at least 3 characters.";return}
+   if(p.length<4){$("aErr").textContent="Password needs at least 4 characters.";return}
+   try{await signup(u,p);renderWho();toast("Account created — "+me.username+" ("+me.role+")");accountSheet()}catch(e){$("aErr").textContent=e.message}};
+  return}
+ const hist=await getHistory();
+ showSheet(`<h2>${esc(me.username)} <span class="badge">${esc(me.role)}</span></h2>
+ ${me.role==="admin"?'<p class="small muted">You are the only admin. Editors can change the app but cannot manage people.</p>':""}
+ <h3>Your login</h3>
+ <label>New username</label><input id="nu" value="${esc(me.username)}">
+ <label>New password (leave blank to keep)</label><input id="np" type="password">
+ <label>Current password (to confirm)</label><input id="cp" type="password">
+ <div class="row"><button id="saveLogin">Save login changes</button><button class="ghost" id="doLogout">Log out</button></div>
+ <p class="bad" id="aErr"></p>
+ <h3>Developer access token (for your AI)</h3>
+ <p class="small muted">A revocable token your AI assistant can use to read${me.role!=="member"?" and change":""} this app. It is not your password.</p>
+ <div class="row"><button id="mkKey">Create token</button><button class="ghost" id="aiDocs">Copy AI instructions</button></div>
+ <p id="keyOut"></p><div id="keyList" class="small"></div>
+ ${me.role!=="member"?`<h3>Editor tools</h3><div class="row">
+  <button class="ghost small" id="addSpot">Add a spot</button>
+  <button class="ghost small" id="editConfig">Edit app (title/banner/colors/tabs)</button>
+  <button class="ghost small" id="viewAudit">Change log</button></div>`:""}
+ ${me.role==="admin"?'<h3>People &amp; roles</h3><div id="people">Loading…</div>':""}
+ <h3>Travel history</h3>
+ <label class="small"><input type="checkbox" id="pauseHist" style="width:auto" ${historyPaused?"checked":""}> Pause saving history</label>
+ <div id="histList">${hist.length?hist.slice(0,60).map(h=>`<div class="spot" style="margin:6px 0"><b>${esc(h.type)}</b> — ${esc(h.label||"")}
+   <span class="muted small">${new Date(h.ts).toLocaleString()}</span>
+   ${h.lat!=null?`<button class="small ghost" data-reload="${h.lat},${h.lon},${esc(h.label||"")}">Reload area</button>`:""}
+   ${me?`<button class="small ghost" data-delhist="${esc(h.id||"")}">Delete</button>`:""}</div>`).join(""):'<p class="muted">No travel history yet.</p>'}</div>
+ <div class="row"><button class="ghost small" id="clearHist">Clear all history</button><button class="ghost" id="aClose">Close</button></div>`);
+ $("aClose").onclick=hideSheet;$("doLogout").onclick=()=>{logout();hideSheet()};
+ $("pauseHist").onchange=e=>{historyPaused=e.target.checked;localStorage.setItem("dth-history-paused",historyPaused?"1":"0")};
+ $("saveLogin").onclick=async()=>{try{const a=await dbGet("accounts/"+key(me.username));
+   if(await sha(a.salt+":"+$("cp").value)!==a.hash)throw new Error("Current password is wrong.");
+   const nu=$("nu").value.trim(),np=$("np").value;
+   if(np&&np.length<4)throw new Error("New password needs at least 4 characters.");
+   if(nu.toLowerCase()!==me.username.toLowerCase()){if(await dbGet("accounts/"+key(nu)))throw new Error("That username is taken.");
+    a.username=nu;await dbPut("accounts/"+key(nu),a);await dbPut("accounts/"+key(me.username),null);
+    const h=await dbGet("history/"+key(me.username));if(h){await dbPut("history/"+key(nu),h);await dbPut("history/"+key(me.username),null)}
+    me.username=nu}
+   if(np){const salt=rand(16);await dbPatch("accounts/"+key(me.username),{salt,hash:await sha(salt+":"+np)})}
+   localStorage.setItem("dth-me",JSON.stringify(me));renderWho();toast("Login saved.");accountSheet()}catch(e){$("aErr").textContent=e.message}};
+ $("mkKey").onclick=async()=>{const raw="dth_live_"+rand(18);const h=await sha(raw);
+  await dbPut("apikeys/"+h,{owner:me.username,role:me.role,write:me.role!=="member",created:Date.now(),label:"My AI"});
+  $("keyOut").innerHTML=`Copy this token now — shown once:<br><code>${raw}</code>
+   <button class="small" onclick="navigator.clipboard.writeText('${raw}');toast('Token copied')">Copy</button>`;listKeys()};
+ async function listKeys(){const all=await dbGet("apikeys")||{};
+  const mine=Object.entries(all).filter(([,v])=>v&&v.owner===me.username);
+  $("keyList").innerHTML=mine.length?mine.map(([h,v])=>`<p>Token …${h.slice(0,6)} (${v.write?"read+write":"read"}) created ${new Date(v.created).toLocaleDateString()}
+   <button class="small ghost" data-revoke="${h}">Revoke</button></p>`).join(""):"<p class='muted'>No tokens yet.</p>";
+  $("keyList").querySelectorAll("[data-revoke]").forEach(b=>b.onclick=async()=>{await dbPut("apikeys/"+b.dataset.revoke,null);toast("Token revoked.");listKeys()})}
+ listKeys();
+ $("aiDocs").onclick=async()=>{await navigator.clipboard.writeText(aiInstructions());toast("AI instructions copied — paste them to your AI with your token.")};
+ document.querySelectorAll("[data-reload]").forEach(b=>b.onclick=()=>{const[la,lo,...lb]=b.dataset.reload.split(",");hideSheet();loadArea(+la,+lo,lb.join(","),false)});
+ document.querySelectorAll("[data-delhist]").forEach(b=>b.onclick=async()=>{await dbPut("history/"+key(me.username)+"/"+b.dataset.delhist,null);accountSheet()});
+ $("clearHist").onclick=async()=>{if(me)await dbPut("history/"+key(me.username),null);localStorage.removeItem("dth-history");toast("History cleared.");accountSheet()};
+ const as=$("addSpot");if(as)as.onclick=addSpotSheet;
+ const ec=$("editConfig");if(ec)ec.onclick=configSheet;
+ const va=$("viewAudit");if(va)va.onclick=async()=>{const a=await dbGet("audit")||{};
+  const rows=Object.values(a).sort((x,y)=>y.ts-x.ts).slice(0,50);
+  showSheet(`<h2>Change log</h2>${rows.map(r=>`<p><b>${esc(r.action)}</b> ${esc(r.target||"")} by ${esc(r.by||"")} <span class="muted small">${new Date(r.ts).toLocaleString()}</span></p>`).join("")||'<p class="muted">No changes yet.</p>'}
+  <button class="ghost" onclick="accountSheet()">Back</button>`)};
+ if(me.role==="admin"){const all=await dbGet("accounts")||{};
+  $("people").innerHTML=Object.values(all).filter(Boolean).map(a=>`<p><b>${esc(a.username)}</b> — ${esc(a.role)}
+   ${a.role!=="admin"?`<button class="small ghost" data-role="${esc(a.username)}|editor">Make editor</button>
+   <button class="small ghost" data-role="${esc(a.username)}|member">Make member</button>`:"(only admin)"}</p>`).join("");
+  $("people").querySelectorAll("[data-role]").forEach(b=>b.onclick=async()=>{const[u,r]=b.dataset.role.split("|");
+   await dbPatch("accounts/"+key(u),{role:r});await audit("role:"+r,u);toast(u+" is now "+r);accountSheet()})}}
+function aiInstructions(){return `You can read and (with an editor token) change the Driving Through History app through its REST database API.
+Base URL: ${DB}
+Every request is HTTPS JSON. Append .json to paths.
+READ: GET {base}/config.json (app title/banner/theme/tabs/defaults)
+GET {base}/customSpots.json , GET {base}/overrides.json , GET {base}/hidden.json
+WRITE (editor): PATCH {base}/config.json with {"banner":"...","title":"...","accent":"#e3b94e","tagline":"...","footer":"..."}
+PUT {base}/customSpots/{id}.json {"name":"...","lat":0,"lon":0,"kind":"marker","description":"...","inscription":"...","featured":true}
+PATCH {base}/overrides/{spotId}.json {"story":"full story text","name":"...","featured":true}
+PUT {base}/hidden/{spotId}.json true   (hide a spot; null to unhide)
+After any write, POST {base}/audit.json {"action":"describe change","target":"id","by":"editor-ai","ts":<epoch ms>}
+Include the editor's developer token in your notes for identification; never ask for their password.
+Historical spots/stories themselves come from OpenStreetMap/Wikipedia in the app.`}
+function addSpotSheet(){showSheet(`<h2>Add a historical spot</h2>
+ <label>Name</label><input id="nsName"><label>Latitude</label><input id="nsLat" inputmode="decimal">
+ <label>Longitude</label><input id="nsLon" inputmode="decimal">
+ <label>Type</label><select id="nsKind"><option value="marker">Historical marker</option><option value="place">Historic place</option></select>
+ <label>Description / story</label><textarea id="nsDesc" rows="5"></textarea>
+ <label>Inscription</label><textarea id="nsIns" rows="3"></textarea>
+ <div class="row"><button id="nsSave">Add spot for everyone</button><button class="ghost" onclick="accountSheet()">Back</button></div>`);
+ $("nsSave").onclick=async()=>{const id=Date.now().toString(36);
+  await dbPut("customSpots/"+id,{name:$("nsName").value,lat:+$("nsLat").value,lon:+$("nsLon").value,kind:$("nsKind").value,description:$("nsDesc").value,inscription:$("nsIns").value,featured:true});
+  await audit("add-spot",$("nsName").value);await loadShared();toast("Spot added.");hideSheet();loadArea(center.lat,center.lon,center.label,false)}}
+function configSheet(){showSheet(`<h2>Edit the app</h2>
+ <label>App title</label><input id="cTitle" value="${esc(config.title||"")}">
+ <label>Banner (blank = none)</label><input id="cBanner" value="${esc(config.banner||"")}">
+ <label>Tagline</label><input id="cTag" value="${esc(config.tagline||"")}">
+ <label>Accent color</label><input id="cAccent" type="color" value="${esc(config.accent||"#e3b94e")}">
+ <label>Footer text</label><textarea id="cFooter" rows="3">${esc(config.footer||"")}</textarea>
+ <div class="row"><button id="cSave">Save for everyone</button><button class="ghost" onclick="accountSheet()">Back</button></div>`);
+ $("cSave").onclick=async()=>{const patch={title:$("cTitle").value,banner:$("cBanner").value,tagline:$("cTag").value,accent:$("cAccent").value,footer:$("cFooter").value};
+  await dbPatch("config",patch);await audit("config",Object.keys(patch).join(","));Object.assign(config,patch);applyConfig();toast("App updated for everyone.");hideSheet()}}
+/* ---------- settings ---------- */
+function settingsSheet(){showSheet(`<h2>Settings</h2>
+ <label>Search radius</label><select id="sRadius">${[2,5,10,15,25].map(r=>`<option ${settings.radiusMi===r?"selected":""}>${r}</option>`).join("")}</select>
+ <label>Story length</label><select id="sLen">
+  <option value="short" ${settings.length==="short"?"selected":""}>Short</option>
+  <option value="standard" ${settings.length==="standard"?"selected":""}>Standard</option>
+  <option value="deep" ${settings.length==="deep"?"selected":""}>Deep dive (a lot more facts)</option></select>
+ <label>Narration speed</label><select id="sRate">${[0.8,0.95,1.1,1.25].map(r=>`<option ${settings.rate===r?"selected":""}>${r}</option>`).join("")}</select>
+ <label>Autoplay when close</label><select id="sAuto"><option value="1" ${settings.autoplay?"selected":""}>On</option><option value="0" ${!settings.autoplay?"selected":""}>Off</option></select>
+ <label>Autoplay distance (miles)</label><select id="sTrig">${[0.15,0.35,0.5,1].map(r=>`<option ${settings.triggerMi===r?"selected":""}>${r}</option>`).join("")}</select>
+ <label>Units</label><select id="sUnits"><option value="mi" ${settings.units==="mi"?"selected":""}>Miles</option><option value="km" ${settings.units==="km"?"selected":""}>Kilometers</option></select>
+ <div class="row"><button id="sSave">Save settings</button>
+ <button class="ghost" id="sTest">Test voice</button><button class="ghost" onclick="hideSheet()">Close</button></div>
+ <p class="small muted">Voice: natural female online voice, with your device's best voice as backup. For a better device voice on Android: Settings → Accessibility → Text-to-speech → install voice data.</p>`);
+ $("sTest").onclick=()=>{stopSpeak();speaking=true;currentSpot=null;
+  audioEl=new Audio("https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=en&q="+encodeURIComponent("Welcome to Driving Through History. I will tell you the story of every marker we pass."));
+  audioEl.playbackRate=settings.rate;audioEl.onended=()=>speaking=false;audioEl.play().catch(()=>toast("Voice test couldn't play here."))};
+ $("sSave").onclick=()=>{settings.radiusMi=+$("sRadius").value;settings.length=$("sLen").value;settings.rate=+$("sRate").value;
+  settings.autoplay=$("sAuto").value==="1";settings.triggerMi=+$("sTrig").value;settings.units=$("sUnits").value;
+  saveSettings();storyCache={};hideSheet();toast("Settings saved.");loadArea(center.lat,center.lon,center.label,false)}}
+/* ---------- wiring ---------- */
+$("accountBtn").onclick=accountSheet;
+$("settingsBtn").onclick=settingsSheet;
+$("driveModeBtn").onclick=()=>{document.body.classList.toggle("driving");toast(document.body.classList.contains("driving")?"Driving mode: big type, fewer distractions.":"Driving mode off.")};
+$("planBtn").onclick=planRoute;
+$("swapBtn").onclick=()=>{const a=$("startIn"),b=$("destIn");[a.value,b.value]=[b.value,a.value];[a._pick,b._pick]=[b._pick,a._pick]};
+$("browseBtn").onclick=async()=>{const p=await resolvePlace($("browseIn"));
+ if(!p){toast("Couldn't find that town or ZIP. Pick from the suggestions as you type.");return}
+ loadArea(p.lat,p.lon,p.label)};
+$("moreBtn").onclick=()=>{shown+=25;renderList()};
+autocomplete("startIn","startSug");autocomplete("destIn","destSug");autocomplete("browseIn","browseSug");
+(async()=>{renderWho();initMap();await loadShared();applyConfig();
+ await loadArea(center.lat,center.lon,center.label,false)})().catch(e=>{$("areaInfo").textContent="Something failed loading. Reload the page — your settings are safe."});
+
+</script>
+</body></html>
