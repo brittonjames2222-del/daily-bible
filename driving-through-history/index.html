@@ -237,9 +237,10 @@ async function prefetch(){const list=spots.slice(0,30);if(!list.length)return;
 function renderBadges(){document.querySelectorAll("[data-badge]").forEach(el=>{const s=spots.find(x=>x.id===el.dataset.badge);if(!s)return;
  const st=storyCache[s.id+"|"+settings.length];el.textContent=!st?"Researching…":st.kind==="story"?"Full story":st.kind==="editor"?"Editor story":st.kind==="inscription"?"Marker inscription":st.kind==="facts"?"Verified facts":"No info yet"})}
 /* ---------- narration ---------- */
-/* Online TTS endpoints (Google Translate tw-ob/gtx) return 404/403 from browsers now,
-   so narration uses the device's best natural female voice as PRIMARY — it always plays,
-   works offline, and needs no network. Chunked + tuned so it doesn't sound robotic. */
+/* Narration voice: Piper neural TTS (en_US-amy-medium) running 100% in-browser via
+   WebAssembly — no API key, no server. One-time ~90MB download (voice model + runtime),
+   cached in OPFS, then works offline. Lazy-loaded on first Listen/Test so the app opens
+   fast. If the neural engine can't load, falls back to the device's best female voice. */
 let audioEl=null,speaking=false,paused=false,currentSpot=null,speakGen=0,resumeTimer=null,activeVoice=null;
 function chunks(text){const clean=text.replace(/\s+/g," ").trim();
  const sents=clean.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g)||[clean];const out=[];let cur="";
@@ -266,39 +267,105 @@ async function pickVoice(){const vs=(await loadVoices()).filter(v=>/^en/i.test(v
  const pool=vs.length?vs:await loadVoices();
  activeVoice=pool.slice().sort((a,b)=>scoreVoice(b)-scoreVoice(a))[0]||null;return activeVoice}
 function voiceLabel(){return activeVoice?activeVoice.name+" ("+activeVoice.lang+")":"device default voice"}
+let piperPromise=null,piperReady=false,piperFailed=false,voiceStatus="not downloaded yet";
+function voiceBar(msg,pct){let b=$("voiceBar");
+ if(!b){b=document.createElement("div");b.id="voiceBar";
+  b.style.cssText="position:fixed;left:14px;right:14px;bottom:76px;background:#111e;color:#fff;padding:12px 16px;border-radius:14px;z-index:201;font-size:15px";
+  b.innerHTML='<div id="voiceBarMsg"></div><div style="height:8px;background:#444;border-radius:4px;margin-top:8px"><div id="voiceBarFill" style="height:8px;width:0%;background:#e3b94e;border-radius:4px;transition:width .3s"></div></div>';
+  document.body.appendChild(b)}
+ b.style.display="block";$("voiceBarMsg").textContent=msg;
+ if(pct!=null)$("voiceBarFill").style.width=Math.min(100,Math.max(0,pct))+"%"}
+function hideVoiceBar(){const b=$("voiceBar");if(b)b.style.display="none"}
+function loadPiper(){
+ if(piperPromise)return piperPromise;
+ voiceStatus="downloading";
+ voiceBar("Downloading Amy's voice — one time only (~90MB), then she works offline…",1);
+ piperPromise=(async()=>{
+  const tts=await import("https://cdn.jsdelivr.net/npm/@mintplex-labs/piper-tts-web@1.0.5/+esm");
+  const session=await tts.TtsSession.create({voiceId:"en_US-amy-medium",progress:pr=>{
+   if(!speaking)return;
+   if(pr&&pr.total>1000000){const pct=Math.round(pr.loaded/pr.total*100);
+    voiceBar(`Downloading Amy's voice — ${pct}% (${(pr.loaded/1048576).toFixed(0)} of ${(pr.total/1048576).toFixed(0)} MB). One time only, then she works offline.`,pct)}}});
+  piperReady=true;voiceStatus="ready";hideVoiceBar();
+  try{localStorage.setItem("dth-voice-ready","1")}catch(e){}
+  return session})().catch(e=>{piperPromise=null;piperFailed=true;voiceStatus="failed";hideVoiceBar();throw e});
+ return piperPromise}
 function stopSpeak(){speakGen++;speaking=false;paused=false;
  if(resumeTimer){clearInterval(resumeTimer);resumeTimer=null}
- if(audioEl){try{audioEl.pause()}catch(e){}audioEl=null}
+ if(audioEl){try{audioEl.pause();audioEl.removeAttribute("src")}catch(e){}audioEl=null}
  if(window.speechSynthesis)try{speechSynthesis.cancel()}catch(e){}
- updateListenBtns()}
+ hideVoiceBar();updateListenBtns()}
 function pauseSpeak(){if(!speaking)return;
- if(paused){paused=false;if(window.speechSynthesis)try{speechSynthesis.resume()}catch(e){}}
- else{paused=true;if(window.speechSynthesis)try{speechSynthesis.pause()}catch(e){}}
+ if(paused){paused=false;if(audioEl)audioEl.play().catch(()=>{});
+  if(window.speechSynthesis)try{speechSynthesis.resume()}catch(e){}}
+ else{paused=true;if(audioEl)audioEl.pause();
+  if(window.speechSynthesis)try{speechSynthesis.pause()}catch(e){}}
  updateListenBtns()}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function speakNeural(parts,gen){
+ const session=await loadPiper();if(gen!==speakGen)return;
+ let synthIdx=0,synthChain=Promise.resolve();const ready=new Map();
+ const synthNext=()=>{if(synthIdx>=parts.length||ready.size>=2)return;
+  const i=synthIdx++;
+  /* serialize synthesis: phonemizer/ORT session are single-instance */
+  synthChain=synthChain.then(async()=>{
+   const blob=await session.predict(parts[i]);
+   return URL.createObjectURL(blob)}).catch(e=>({error:e}));
+  ready.set(i,synthChain)};
+ synthNext();synthNext();
+ for(let i=0;i<parts.length;i++){
+  if(gen!==speakGen||!speaking)return;
+  while(paused&&gen===speakGen)await sleep(250);
+  if(gen!==speakGen||!speaking)return;
+  const url=await ready.get(i);ready.delete(i);synthNext();
+  if(gen!==speakGen||!speaking){if(typeof url==="string")URL.revokeObjectURL(url);return}
+  if(!url||url.error)throw (url&&url.error)||new Error("voice synthesis failed");
+  await new Promise((res,rej)=>{
+   audioEl=new Audio(url);audioEl.playbackRate=settings.rate||0.95;
+   try{audioEl.preservesPitch=true}catch(e){}
+   audioEl.onended=()=>{URL.revokeObjectURL(url);res()};
+   audioEl.onerror=()=>{URL.revokeObjectURL(url);rej(new Error("audio playback failed"))};
+   audioEl.play().catch(rej)});
+  if(gen!==speakGen)return;
+  await sleep(160)}}
+async function speakDevice(parts,gen,onDone){
+ if(!window.speechSynthesis){toast("No voice available in this browser. The story text is on screen to read.");return}
+ const voice=await pickVoice();if(gen!==speakGen)return;
+ let i=0;
+ if(resumeTimer)clearInterval(resumeTimer);
+ resumeTimer=setInterval(()=>{if(gen===speakGen&&speaking&&!paused&&speechSynthesis.speaking){try{speechSynthesis.resume()}catch(e){}}},5000);
+ await new Promise(done=>{
+  const next=()=>{if(gen!==speakGen||!speaking){done();return}
+   if(i>=parts.length){done();return}
+   const part=parts[i++];let retried=false;
+   const utter=useVoice=>{if(gen!==speakGen||!speaking){done();return}
+    const u=new SpeechSynthesisUtterance(part);
+    if(useVoice&&voice)u.voice=voice;u.lang=(voice&&voice.lang)||"en-US";
+    u.rate=settings.rate;u.pitch=1.02;u.volume=1;
+    let advanced=false;const adv=()=>{if(advanced||gen!==speakGen)return;advanced=true;setTimeout(next,180)};
+    u.onend=adv;
+    u.onerror=e=>{if(gen!==speakGen)return;
+     if(e&&(e.error==="canceled"||e.error==="interrupted"))return;
+     if(!retried){retried=true;setTimeout(()=>utter(false),150);return}adv()};
+    try{speechSynthesis.speak(u)}catch(e){if(!retried){retried=true;utter(false)}else adv()}};
+   utter(true)};
+  next()});
+ if(resumeTimer){clearInterval(resumeTimer);resumeTimer=null}}
 async function speakText(text,onDone){
  const gen=++speakGen;speaking=true;paused=false;updateListenBtns();
- if(!window.speechSynthesis){speaking=false;updateListenBtns();toast("This browser has no speech voice. The story text is on screen to read.");if(onDone)onDone();return}
- const voice=await pickVoice();if(gen!==speakGen)return;
- const parts=chunks(text);let i=0;
- if(resumeTimer)clearInterval(resumeTimer);
- /* Android Chrome long-utterance bug: speech silently stalls unless resumed periodically */
- resumeTimer=setInterval(()=>{if(gen===speakGen&&speaking&&!paused&&speechSynthesis.speaking){try{speechSynthesis.resume()}catch(e){}}},5000);
- const finish=()=>{if(gen!==speakGen)return;if(resumeTimer){clearInterval(resumeTimer);resumeTimer=null}
-  speaking=false;paused=false;updateListenBtns();if(onDone)onDone()};
- const next=()=>{if(gen!==speakGen||!speaking)return;if(i>=parts.length){finish();return}
-  const part=parts[i++];let retried=false;
-  const utter=useVoice=>{if(gen!==speakGen||!speaking)return;
-   const u=new SpeechSynthesisUtterance(part);
-   if(useVoice&&voice)u.voice=voice;u.lang=(voice&&voice.lang)||"en-US";
-   u.rate=settings.rate;u.pitch=1.02;u.volume=1;
-   let advanced=false;const adv=()=>{if(advanced||gen!==speakGen)return;advanced=true;setTimeout(next,180)};
-   u.onend=adv;
-   u.onerror=e=>{if(gen!==speakGen)return;
-    if(e&&(e.error==="canceled"||e.error==="interrupted"))return;
-    if(!retried){retried=true;setTimeout(()=>utter(false),150);return}adv()};
-   try{speechSynthesis.speak(u)}catch(e){if(!retried){retried=true;utter(false)}else adv()}};
-  utter(true)};
- next()}
+ const parts=chunks(text);
+ const finish=()=>{if(gen!==speakGen)return;speaking=false;paused=false;hideVoiceBar();updateListenBtns();if(onDone)onDone()};
+ try{
+  if(!piperReady&&!localStorage.getItem("dth-voice-ready"))
+   toast("First listen downloads Amy's voice once (~90MB) — watch the progress bar. After that she's instant and offline.");
+  await speakNeural(parts,gen);
+ }catch(e){
+  if(gen!==speakGen)return;
+  console.warn("Neural voice failed, using device voice:",e);
+  toast("Amy's voice couldn't load — using your device voice instead.");
+  try{await speakDevice(parts,gen)}catch(e2){}
+ }
+ finish()}
 async function speak(spot){stopSpeak();currentSpot=spot;const st=await getStory(spot);
  if(!st.text){toast("No verified story for this spot yet.");return}
  speakText(st.title+". "+st.text,()=>{listened.add(spot.id);
@@ -548,12 +615,17 @@ function settingsSheet(){showSheet(`<h2>Settings</h2>
  <label>Units</label><select id="sUnits"><option value="mi" ${settings.units==="mi"?"selected":""}>Miles</option><option value="km" ${settings.units==="km"?"selected":""}>Kilometers</option></select>
  <div class="row"><button id="sSave">Save settings</button>
  <button class="ghost" id="sTest">Test voice</button><button class="ghost" onclick="hideSheet()">Close</button></div>
- <p class="small muted" id="voiceInfo">Voice: finding your device's best natural female voice…</p>`);
- pickVoice().then(()=>{const vi=$("voiceInfo");if(vi)vi.textContent=window.speechSynthesis?("Speaking voice: "+voiceLabel()+". It plays from your device, so it always works — even offline. For an even better voice on Android: Settings → Accessibility → Text-to-speech → install voice data."):"This browser has no speech voice."});
+ <p class="small muted" id="voiceInfo">Voice: Amy (neural, runs on your phone — no account or key).</p>`);
+ const vi=$("voiceInfo");
+ const showVoice=()=>{if(!vi)return;
+  vi.textContent=piperReady||localStorage.getItem("dth-voice-ready")
+   ?"Speaking voice: Amy — neural voice running on your phone. Downloaded once, works offline, no key."
+   :"Speaking voice: Amy — neural voice running on your phone. First Test/Listen downloads her once (~90MB, Wi-Fi recommended), then she works offline. No key needed."};
+ showVoice();
  $("sTest").onclick=async()=>{stopSpeak();currentSpot=null;
   settings.rate=+$("sRate").value;
   await speakText("Welcome to Driving Through History. I will tell you the story of every marker we pass.",()=>{});
-  const vi=$("voiceInfo");if(vi&&window.speechSynthesis)vi.textContent="Speaking voice: "+voiceLabel()+". It plays from your device, so it always works — even offline."};
+  showVoice()};
  $("sSave").onclick=()=>{settings.radiusMi=+$("sRadius").value;settings.length=$("sLen").value;settings.rate=+$("sRate").value;
   settings.autoplay=$("sAuto").value==="1";settings.triggerMi=+$("sTrig").value;settings.units=$("sUnits").value;
   saveSettings();storyCache={};hideSheet();toast("Settings saved.");loadArea(center.lat,center.lon,center.label,false)}}
