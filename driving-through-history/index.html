@@ -513,7 +513,7 @@ WRITE (editor): PATCH {base}/config.json with {"banner":"...","title":"...","acc
 PUT {base}/customSpots/{id}.json {"name":"...","lat":0,"lon":0,"kind":"marker","description":"...","inscription":"...","featured":true}  (id: letters, numbers and dashes only — never . $ # [ ] /)
 PATCH {base}/overrides/{spotId}.json {"story":"full story text","name":"...","featured":true}
 PUT {base}/hidden/{spotId}.json true   (hide a spot; null to unhide)
-After any write, POST {base}/audit.json {"action":"describe change","target":"id","by":"editor-ai","ts":<epoch ms>}
+REQUIRED — TELL BOB WHAT YOU DID: Bob is the owner's assistant and watches the audit log. After EVERY write you must POST {base}/audit.json {"action":"plain description of exactly what you changed, old -> new","target":"id","by":"Chris.james AI","ts":<epoch ms>}. One audit entry per change — never batch multiple changes into one entry or skip logging. A change is NOT finished until its audit entry is posted; this is how Bob is told what you did.
 Include the editor's developer token in your notes for identification; never ask for their password.
 Historical spots/stories themselves come from OpenStreetMap/Wikipedia in the app.`}
 function addSpotSheet(){showSheet(`<h2>Add a historical spot</h2>
