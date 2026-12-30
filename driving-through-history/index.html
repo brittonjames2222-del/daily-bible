@@ -154,7 +154,10 @@ async function loadArea(lat,lon,label,record=true){
  if(record)addHistory({type:"browse",label,lat,lon,ts:Date.now()})}
 /* ---------- geocode / autocomplete (Photon) ---------- */
 async function geocode(q){try{const r=await fetch("https://photon.komoot.io/api/?limit=6&lang=en&q="+encodeURIComponent(q)+(myPos?`&lat=${myPos.lat}&lon=${myPos.lon}`:""));const j=await r.json();
- return(j.features||[]).map(f=>({label:[f.properties.name,f.properties.city,f.properties.state,f.properties.country].filter(Boolean).join(", "),lat:f.geometry.coordinates[1],lon:f.geometry.coordinates[0]}))}catch(e){return[]}}
+ const out=(j.features||[]).map(f=>({label:[f.properties.name,f.properties.city,f.properties.state,f.properties.country].filter(Boolean).join(", "),lat:f.geometry.coordinates[1],lon:f.geometry.coordinates[0]}));
+ if(out.length)return out;throw new Error("empty")}catch(e){
+ try{const r=await fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&countrycodes=us&q="+encodeURIComponent(q));
+  const j=await r.json();return j.map(x=>({label:x.display_name.split(",").slice(0,3).join(","),lat:+x.lat,lon:+x.lon}))}catch(e2){return[]}}}
 function autocomplete(inputId,listId,onPick){const inp=$(inputId),ul=$(listId);let timer=null;
  inp.addEventListener("input",()=>{inp._pick=null;clearTimeout(timer);const q=inp.value.trim();if(q.length<3){ul.style.display="none";return}
   timer=setTimeout(async()=>{const res=await geocode(q);if(!res.length){ul.style.display="none";return}
