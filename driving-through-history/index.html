@@ -192,50 +192,412 @@ async function planRoute(){const a=await resolvePlace($("startIn")),b=await reso
   $("gmapsRow").style.display="flex";
   addHistory({type:"route",label:a.label+" → "+b.label,miles:Math.round(miles*10)/10,min,ts:Date.now(),from:a,to:b});
  }catch(e){$("routeInfo").textContent="Couldn't plan that route. Check the places and try again."}}
-/* ---------- stories (Wikipedia/Wikidata, strict match) ---------- */
-const norm=s=>s.toLowerCase().replace(/[^a-z0-9 ]/g," ").split(/\s+/).filter(w=>w.length>2&&!["the","and","historic","historical","marker","memorial","monument","house","site"].includes(w));
-async function wikiStory(spot){
- const t=spot.tags||{};
- let title=null;
- if(t.wikipedia){const p=t.wikipedia.split(":");title=p.slice(1).join(":")||p[0]}
- if(!title){try{const r=await fetch(`https://en.wikipedia.org/w/api.php?action=query&list=geosearch&gscoord=${spot.lat}|${spot.lon}&gsradius=800&gslimit=10&format=json&origin=*`);
-   const j=await r.json();const words=norm(spot.name);
-   for(const g of(j.query?.geosearch||[])){const gw=norm(g.title);const hit=words.filter(w=>gw.includes(w)).length;
-    if(words.length&&hit>=Math.min(2,words.length)){title=g.title;break}}}catch(e){}}
- if(!title)return null;
- try{const r=await fetch("https://en.wikipedia.org/w/api.php?action=query&prop=extracts|pageimages&explaintext=1&exsectionformat=plain&piprop=original&titles="+encodeURIComponent(title)+"&format=json&origin=*");
-  const j=await r.json();const page=Object.values(j.query.pages)[0];if(!page||!page.extract)return null;
-  let text=page.extract.replace(/\n==+ ([^=]+) ==+/g,"\n\n$1. ").replace(/\n{3,}/g,"\n\n").trim();
-  const words=text.split(/\s+/).length;
-  const cap=settings.length==="short"?450:settings.length==="standard"?1100:2600;
-  if(words>cap)text=text.split(/\s+/).slice(0,cap).join(" ")+"…";
-  return{kind:"story",title:page.title,text,photo:page.original?.source||null,source:"https://en.wikipedia.org/wiki/"+encodeURIComponent(page.title.replace(/ /g,"_"))}}catch(e){return null}}
-async function getStory(spot){
- const ck=spot.id+"|"+settings.length;if(storyCache[ck])return storyCache[ck];
+/* ---------- stories: deep research, strict-but-smart matching ----------
+   Every spot narrates something sourced, in priority order:
+   1. Full Wikipedia story — exact OSM wikipedia/wikidata link, else a
+      searched match validated by name + context (unit/person in the spot
+      title counts when the article confirms the place/battle/state).
+      Regiment/company and person memorial names are expanded first
+      ("1st PA Reserves Co K" -> 1st Pennsylvania Reserve Regiment,
+       "US Sergeant Amos Humiston KIA Memorial" -> Amos Humiston).
+   2. Marker inscription from OSM tags.
+   3. Verified-facts briefing built ONLY from sourced facts about that
+      exact spot (full OSM record + Wikidata claims). The OSM record
+      itself (name/type/place) is the floor, so Listen never dead-ends.
+   Plus a claim-tied bigger-picture context layer (e.g. the battle this
+   monument stands on) when sourced. Never generic filler, never
+   another place's story. Positive results persist in localStorage;
+   negative results are never cached. */
+const STORY_CACHE_KEY="dth-story-cache-v3"; // v3: old negative results invalidated
+function loadStoryCache(){try{const o=JSON.parse(localStorage.getItem(STORY_CACHE_KEY)||"{}");
+  const out={};for(const[k,v]of Object.entries(o))if(v&&v.text&&v.kind!=="none")out[k]=v;return out}catch(e){return{}}}
+function persistStory(ck,s){if(!s||!s.text||s.kind==="none")return; // never cache negatives
+ try{const o=loadStoryCache();o[ck]={...s,ts:Date.now()};
+  let str=JSON.stringify(o);
+  while(str.length>3500000){const ks=Object.keys(o).sort((a,b)=>(o[a].ts||0)-(o[b].ts||0));
+   if(!ks.length)break;delete o[ks[0]];str=JSON.stringify(o)}
+  localStorage.setItem(STORY_CACHE_KEY,str)}catch(e){}}
+function dropPersistedStory(ck){try{const o=loadStoryCache();delete o[ck];
+ localStorage.setItem(STORY_CACHE_KEY,JSON.stringify(o))}catch(e){}}
+storyCache=loadStoryCache();
+const sleepMs=ms=>new Promise(r=>setTimeout(r,ms));
+function fetchJson(url,timeoutMs=12000){return new Promise((res,rej)=>{
+ const ctl=typeof AbortController!=="undefined"?new AbortController():null;
+ const t=setTimeout(()=>{if(ctl)ctl.abort()},timeoutMs);
+ fetch(url,ctl?{signal:ctl.signal}:{}).then(async r=>{
+  clearTimeout(t);
+  if(r.status===429||r.status===503){const e=new Error("rate");e.rate=true;throw e}
+  if(!r.ok)throw new Error("http "+r.status);
+  const txt=await r.text();
+  try{res(JSON.parse(txt))}catch(e){const er=new Error("rate");er.rate=true;throw er}
+ }).catch(e=>{clearTimeout(t);rej(e)})})}
+let wikiActive=0;const wikiWaiters=[];let wikiLastStart=0;
+function wikiFetch(url){return new Promise((resolve,reject)=>{
+ const run=async()=>{wikiActive++;
+  const wait=Math.max(0,70-(Date.now()-wikiLastStart));
+  if(wait)await sleepMs(wait);wikiLastStart=Date.now();
+  let delay=1500;
+  try{for(let i=0;i<4;i++){try{resolve(await fetchJson(url));return}
+    catch(e){if(e&&e.rate&&i<3){await sleepMs(delay);delay*=2;continue}throw e}}}
+  catch(e){reject(e)}
+  finally{wikiActive--;const n=wikiWaiters.shift();if(n)n()}};
+ if(wikiActive<6)run();else wikiWaiters.push(run)})}
+const WIKI="https://en.wikipedia.org/w/api.php?format=json&origin=*";
+const wordCount=t=>(t||"").split(/\s+/).filter(Boolean).length;
+function capWords(text,cap){if(wordCount(text)<=cap)return text;
+ const paras=text.split(/\n\n+/);let out="",n=0;
+ for(const p of paras){const w=wordCount(p);
+  if(n+w>cap){if(n<cap*0.6)out+=(out?"\n\n":"")+p.split(/\s+/).slice(0,cap-n).join(" ")+"…";break}
+  out+=(out?"\n\n":"")+p;n+=w}
+ return out.trim()}
+function cleanExtract(raw){let text=(raw||"").replace(/\r/g,"");
+ // drop reference/see-also style tail sections, keep history sections
+ text=text.split(/\n==+\s*(References|Bibliography|Further reading|External links|See also|Notes|Citations)\s*==+/i)[0];
+ text=text.replace(/\n==+ ([^=]+) ==+/g,"\n\n$1. ").replace(/[ \t]+\n/g,"\n").replace(/\n{3,}/g,"\n\n").trim();
+ return text}
+const extractCache={};
+async function wikiExtracts(titles,introOnly){
+ const ck=(introOnly?"i|":"f|")+titles.join("|");
+ if(extractCache[ck])return extractCache[ck];
+ const p=wikiExtractsRaw(titles,introOnly);extractCache[ck]=p;
+ p.then(pages=>{for(const t of titles){const pg=pages[t];
+   if(pg)extractCache[(introOnly?"i|":"f|")+t]=Promise.resolve({[t]:pg})}}).catch(()=>{});
+ return p}
+async function wikiExtractsRaw(titles,introOnly){
+ const exchars=settings.length==="short"?4000:settings.length==="standard"?9000:19000;const uniq=[...new Set(titles.filter(Boolean))].slice(0,12);
+ if(!uniq.length)return{};
+ try{const j=await wikiFetch(WIKI+"&action=query&prop=extracts|pageimages|coordinates&explaintext=1"+(introOnly?"&exintro=1":"")+"&exsectionformat=plain&piprop=original&redirects=1&titles="+encodeURIComponent(uniq.join("|")));
+  const out={};const norm={};(j.query?.normalized||[]).forEach(n=>norm[n.from]=n.to);
+  const redir={};(j.query?.redirects||[]).forEach(n=>redir[n.from]=n.to);
+  for(const p of Object.values(j.query?.pages||{})){if(p.missing!==undefined||!p.extract)continue;
+   out[p.title]={title:p.title,text:cleanExtract(p.extract),photo:p.original?.source||null,
+    lat:p.coordinates?.[0]?.lat,lon:p.coordinates?.[0]?.lon,
+    source:"https://en.wikipedia.org/wiki/"+encodeURIComponent(p.title.replace(/ /g,"_"))}}
+  // map requested titles through normalization/redirects
+  for(const t of uniq){const t2=redir[norm[t]||t]||norm[t]||t;if(out[t2]&&!out[t])out[t]=out[t2]}
+  return out}catch(e){return{}}}
+async function wikiSearch(q,limit=5){try{
+ const j=await wikiFetch(WIKI+"&action=query&list=search&srlimit="+limit+"&srsearch="+encodeURIComponent(q));
+ return(j.query?.search||[]).map(x=>x.title)}catch(e){return[]}}
+const STATE_ABBR={AL:"Alabama",AK:"Alaska",AZ:"Arizona",AR:"Arkansas",CA:"California",CO:"Colorado",CT:"Connecticut",DE:"Delaware",FL:"Florida",GA:"Georgia",HI:"Hawaii",ID:"Idaho",IL:"Illinois",IN:"Indiana",IA:"Iowa",KS:"Kansas",KY:"Kentucky",LA:"Louisiana",ME:"Maine",MD:"Maryland",MA:"Massachusetts",MI:"Michigan",MN:"Minnesota",MS:"Mississippi",MO:"Missouri",MT:"Montana",NE:"Nebraska",NV:"Nevada",NH:"New Hampshire",NJ:"New Jersey",NM:"New Mexico",NY:"New York",NC:"North Carolina",ND:"North Dakota",OH:"Ohio",OK:"Oklahoma",OR:"Oregon",PA:"Pennsylvania",RI:"Rhode Island",SC:"South Carolina",SD:"South Dakota",TN:"Tennessee",TX:"Texas",UT:"Utah",VT:"Vermont",VA:"Virginia",WA:"Washington",WV:"West Virginia",WI:"Wisconsin",WY:"Wyoming",DC:"District of Columbia"};
+const STOP=new Set(["the","and","historic","historical","marker","memorial","monument","house","site","state","us","cs","usa","hq","kia","co","company","battery","regiment","infantry","artillery","cavalry","brigade","division","corps","volunteers","vols"]);
+const normWords=s=>(s||"").toLowerCase().replace(/[^a-z0-9 ]/g," ").split(/\s+/).filter(w=>w.length>2&&!STOP.has(w));
+/* Parse a spot name into researchable entities: unit, person, place. */
+function parseSpotName(spot){
+ const name=(spot.name||"").replace(/[“”"]/g,"").trim();
+ const out={queries:[],unit:null,person:null,contextTerms:[],suffix:null};
+ const dash=name.split(/\s+-\s+/);
+ if(dash.length>1)out.suffix=dash.slice(1).join(" - ").trim();
+ const core=dash[0].trim();
+ // Civil War style unit: "154th NY", "1st PA Reserves Co K", "74th PA von Hartung(w) / von Mitze(c)"
+ const um=core.match(/^(\d{1,3})(st|nd|rd|th)\s+([A-Z]{2})\b\s*(Reserves?|Infantry|Artillery|Cavalry|Light Artillery|Heavy Artillery|Sharpshooters?)?/i);
+ if(um&&STATE_ABBR[um[3].toUpperCase()]){
+  const num=um[1]+um[2].toLowerCase(),st=STATE_ABBR[um[3].toUpperCase()];
+  const branch=(um[4]||"").toLowerCase();
+  const comp=core.match(/\bCo\.?\s+([A-K])\b/i),batt=core.match(/\bBattery\s+([A-K])\b/i);
+  out.unit={num,state:st,branch,company:comp?comp[1].toUpperCase():null,battery:batt?batt[1].toUpperCase():null};
+  if(branch.startsWith("reserve")){
+   out.queries.push(`${num} ${st} Reserve Regiment`,`${st} Reserves`,`${num} ${st} Reserves`);
+  }else if(branch.includes("artillery")){
+   out.queries.push(`${num} ${st} ${branch.replace(/\b\w/g,c=>c.toUpperCase())} Regiment`,`${num} ${st} Artillery`);
+  }else if(branch==="cavalry"){
+   out.queries.push(`${num} ${st} Cavalry Regiment`);
+  }else{
+   out.queries.push(`${num} ${st} Infantry Regiment`,`${num} ${st} Infantry`);
+  }
+ }
+ // Artillery battery named for a person/place: "Dance 1st VA Artillery Battalion", "Powhatan VA Artillery"
+ if(!out.unit){
+  const am=core.match(/^(.+?)\s+([A-Z]{2})\s+(Light\s+)?Artillery/i);
+  if(am&&STATE_ABBR[am[2].toUpperCase()]){
+   out.unit={num:null,state:STATE_ABBR[am[2].toUpperCase()],branch:"artillery",company:null,battery:null};
+   out.queries.push(`${am[1]} ${STATE_ABBR[am[2].toUpperCase()]} Artillery`,`${am[1]}'s Battery Civil War`);
+  }
+ }
+ // Person memorial: strip ranks/honorifics and memorial words
+ const personCore=core
+  .replace(/\b(US|U\.S\.|CS|C\.S\.)\b/gi," ")
+  .replace(/\b(Sergeant|Sgt\.?|Corporal|Cpl\.?|Private|Pvt\.?|Captain|Capt\.?|Lieutenant|Lt\.?|Colonel|Col\.?|Major|Maj\.?|General|Gen\.?|Brigadier|KIA|Memorial|Monument|Statue|Marker|Grave|Tomb)\b/gi," ")
+  .replace(/\s+/g," ").trim();
+ const pw=personCore.split(/\s+/).filter(w=>/^[A-Z][a-z'.-]+$/.test(w));
+ if(!out.unit&&pw.length>=2&&pw.length<=4&&personCore===pw.join(" ")){
+  out.person=pw.join(" ");
+  out.queries.push(out.person);
+ }
+ // Headquarters / commander: "CS HQ 2nd Corps Ewell", "US HQ 11th Corps Howard"
+ const hqCore=core.split("/")[0].trim();
+ const hq=hqCore.match(/\bHQ\b.*\b([A-Z][a-z]+(?:\s[A-Z][a-z]+)?)\s*$/);
+ if(hq&&!out.person){out.person=hq[1];
+  if(hq[1]==="Lee")out.queries.push("Robert E. Lee","Robert E. Lee Gettysburg");
+  else out.queries.push(hq[1]+" Civil War general",hq[1]+" Gettysburg")}
+ // Quoted nickname: 45th NY "Fifth German Rifles", 58th NY "Polish Legion"
+ const nick=(spot.name||"").match(/[“"]([^”"]{3,40})[”"]/);
+ if(nick)out.queries.push(nick[1]+" Civil War");
+ const stateMon=core.match(/^([A-Z]{2})\s+State$/i);
+ if(stateMon&&STATE_ABBR[stateMon[1].toUpperCase()]){
+  const st=STATE_ABBR[stateMon[1].toUpperCase()];
+  out.queries.unshift(st+" monument Gettysburg",st+" memorial Gettysburg battlefield");
+  out.contextTerms.push(st);out.stateMon=st}
+ const brigade=core.match(/^(?:CS|US)\s+([A-Z][a-z']+)'s\s+Brigade$/);
+ if(brigade){out.person=brigade[1];
+  out.queries.unshift(brigade[1]+"'s Brigade Gettysburg",brigade[1]+" Civil War brigade commander")}
+ if(/brothers/i.test(core)){const fam=core.split(/\s+/)[0];
+  out.queries.unshift(fam+"'s Hill Gettysburg",fam+" brothers Gettysburg Civil War")}
+ if(/howitzers/i.test(core))out.queries.unshift(core.replace(/^\d+(st|nd|rd|th)\s+/i,"")+" Civil War",core+" Gettysburg");
+ if(out.suffix)out.contextTerms.push(out.suffix);
+ out.queries.push(core);
+ // area context for validation (town from center label)
+ const area=(center&&center.label||"").split(",")[0].replace(/\(demo\)/i,"").trim();
+ if(area&&area.length>2)out.contextTerms.push(area);
+ return out}
+/* Score a candidate article: exact unit/person title wins; otherwise the
+   article must confirm context (area/battle/state) AND share name words. */
+function scoreCandidate(spot,parsed,page){
+ if(!page||!page.text)return -1;
+ const titleL=page.title.toLowerCase(),textL=page.text.slice(0,6000).toLowerCase();
+ const nameWords=normWords(spot.name);
+ let score=0;
+ if(parsed.unit&&parsed.unit.num){
+  const u=parsed.unit;
+  if(titleL.includes(u.num)&&titleL.includes(u.state.toLowerCase()))score+=60;
+  if(/regiment|reserves?|infantry|artillery|cavalry/.test(titleL))score+=10;
+  if(textL.includes("gettysburg"))score+=15;
+ }
+ if(parsed.person){
+  const pw=parsed.person.toLowerCase().split(/\s+/);
+  if(pw.every(w=>titleL.includes(w)))score+=60;
+  else if(titleL.includes(pw[pw.length-1]))score+=25;
+ }
+ const titleHits=nameWords.filter(w=>titleL.includes(w)).length;
+ score+=titleHits*8;
+ for(const ct of parsed.contextTerms){
+  if(ct&&textL.includes(ct.toLowerCase()))score+=12;
+  if(ct&&titleL.includes(ct.toLowerCase()))score+=15;
+ }
+ if(page.lat!=null&&distMi(spot.lat,spot.lon,page.lat,page.lon)<2)score+=20;
+ if(/order of battle|list of|disambiguation/.test(titleL))score-=35;
+ // Guards against wrong-person / wrong-battery / generic matches
+ if(parsed.person&&parsed.person.split(/\s+/).length===1&&
+    !titleL.includes(parsed.person.toLowerCase()))score-=40;
+ if(parsed.person&&!/gettysburg|civil war|union|confederate/.test(textL))score-=25;
+ if(parsed.unit&&parsed.unit.battery){
+  const bm=page.title.match(/battery\s+([a-k])\b/i);
+  if(bm&&bm[1].toUpperCase()!==parsed.unit.battery)score-=60}
+ if(parsed.stateMon&&!textL.includes(parsed.stateMon.toLowerCase()))score-=40;
+ if(parsed.unit&&/light artillery/.test(parsed.unit.branch||"")&&/heavy artillery/.test(titleL))score-=60;
+ if(parsed.unit&&/heavy artillery/.test(parsed.unit.branch||"")&&/light artillery/.test(titleL))score-=60;
+ if(/^battle of/.test(titleL)&&parsed.person)score-=30;
+ if(parsed.person&&/artillery/i.test(spot.name)&&!/artillery/.test(textL))score-=40;
+ if(wordCount(page.text)<60)score-=20;
+ return score}
+async function wikidataFacts(qid){
+ if(!qid||!/^Q\d+$/.test(qid))return{facts:[],title:null,photo:null};
+ try{const j=await wikiFetch("https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&origin=*&props=labels|descriptions|claims|sitelinks&languages=en&sitefilter=enwiki&ids="+qid);
+  const e=j.entities?.[qid];if(!e)return{facts:[],title:null,photo:null};
+  const facts=[];const label=e.labels?.en?.value,desc=e.descriptions?.en?.value;
+  if(desc)facts.push(desc.replace(/\.$/,"")+".");
+  const claimTime=(prop)=>{const v=e.claims?.[prop]?.[0]?.mainsnak?.datavalue?.value?.time;
+   return v?v.replace(/^\+/,"").slice(0,10):null};
+  const born=claimTime("P569"),died=claimTime("P570"),inception=claimTime("P571"),built=claimTime("P1619");
+  if(born)facts.push("Born "+born+".");if(died)facts.push("Died "+died+".");
+  if(inception)facts.push("Established "+inception+".");
+  if(built&&built!==inception)facts.push("Officially opened "+built+".");
+  const title=e.sitelinks?.enwiki?.title||null;
+  return{facts,title,photo:null,label}}catch(err){return{facts:[],title:null,photo:null}}}
+/* Bigger-picture context, cached/shared: only attached when the spot is
+   tied to that place/battle by name, inscription, or unit service. */
+const contextCache={};
+function contextStory(key,title,words){
+ if(!contextCache[key])contextCache[key]=(async()=>{
+  const pages=await wikiExtracts([title],true);const p=pages[title];
+  return p?{text:capWords(p.text.split(/\n\n+/).slice(0,3).join("\n\n"),words),source:p.source}:null})();
+ return contextCache[key]}
+function osmFacts(spot,parsed){
+ const t=spot.tags||{};const facts=[];
+ const typeLabel=t.historic==="memorial"?"memorial":t.historic==="monument"?"monument":
+  t.historic==="plaque"?"historical plaque":t.tourism==="museum"?"museum":
+  (t.historic||spot.kind||"historic site").replace(/_/g," ");
+ const area=(center&&center.label||"").replace(/\(demo\)/i,"").trim();
+ facts.push(`${spot.name} is a ${typeLabel}${area?" near "+area:""}, recorded in OpenStreetMap at ${spot.lat.toFixed(5)}, ${spot.lon.toFixed(5)}.`);
+ if(t.memorial)facts.push("It is a "+String(t.memorial).replace(/_/g," ")+"-type memorial.");
+ if(t.description)facts.push(t.description);
+ if(t.old_name)facts.push("Formerly known as "+t.old_name+".");
+ if(t.alt_name)facts.push("Also known as "+t.alt_name+".");
+ if(t.subject)facts.push("It commemorates "+t.subject+".");
+ if(t.artist_name||t.artist)facts.push("Created by "+(t.artist_name||t.artist)+".");
+ if(t.architect)facts.push("Architect: "+t.architect+".");
+ if(t.material)facts.push("Made of "+String(t.material).replace(/_/g," ")+".");
+ const yr=t.year||t.start_date||t["memorial:year"]||t.construction_date;
+ if(yr)facts.push("Dating to "+yr+".");
+ if(t.heritage||t["heritage:operator"])facts.push("Listed as a heritage site"+
+  (t["heritage:operator"]?" by "+t["heritage:operator"]:"")+
+  (t["ref:nrhp"]?", National Register of Historic Places reference "+t["ref:nrhp"]:"")+".");
+ else if(t["ref:nrhp"])facts.push("Listed on the National Register of Historic Places, reference "+t["ref:nrhp"]+".");
+ if(t["addr:street"])facts.push("Address: "+[t["addr:housenumber"],t["addr:street"],t["addr:city"]].filter(Boolean).join(" ")+".");
+ if(t.website)facts.push("More information is published at "+t.website+".");
+ if(parsed&&parsed.unit&&parsed.unit.company)
+  facts.push(`This spot marks Company ${parsed.unit.company} of the ${parsed.unit.num} ${parsed.unit.state} ${parsed.unit.branch||"infantry"}.`);
+ if(parsed&&parsed.suffix)
+  facts.push("The name ties this spot to "+parsed.suffix+".");
+ return facts}
+async function researchStory(spot){
  const o=overrides[spot.id];
- if(o&&o.story){const s={kind:"editor",title:spot.name,text:o.story,photo:o.photo||null,source:null};storyCache[ck]=s;return s}
- let s=await wikiStory(spot);
- if(!s){const t=spot.tags||{};const facts=[];
-  if(t.inscription)facts.push("The marker reads: "+t.inscription);
-  if(t.description)facts.push(t.description);
-  if(t.start_date)facts.push("Dating to "+t.start_date+".");
-  if(t["heritage:operator"]||t.heritage)facts.push("Listed as a heritage site"+(t["ref:nrhp"]?", National Register reference "+t["ref:nrhp"]:"")+".");
-  if(t.architect)facts.push("Architect: "+t.architect+"."); if(t.artist)facts.push("Artist: "+t.artist+".");
-  if(t.old_name)facts.push("Formerly known as "+t.old_name+".");
-  if(facts.length)s={kind:t.inscription?"inscription":"facts",title:spot.name,text:spot.name+". "+facts.join(" "),photo:null,source:"https://www.openstreetmap.org/"+spot.id.replace("osm-","").replace("-", "/")};
-  else s={kind:"none",title:spot.name,text:"",photo:null,source:null}}
- if(o&&o.appendStory&&s.text)s.text+="\n\n"+o.appendStory;
- storyCache[ck]=s;return s}
-async function prefetch(){const list=spots.slice(0,30);if(!list.length)return;
- $("prefetchBar").style.display="block";let done=0,ready=0;
- const queue=[...list];
- async function worker(){while(queue.length){const s=queue.shift();const st=await getStory(s);done++;if(st.text)ready++;
-  $("prefetchInfo").textContent=`Researching ahead: ${ready} of ${list.length} upcoming stories ready — Listen starts instantly.`;
-  $("prefetchBar").firstElementChild.style.width=(done/list.length*100)+"%";renderBadges()}}
- await Promise.all([worker(),worker()]);
- $("prefetchInfo").textContent=`Narration ready: ${ready} of ${list.length} upcoming spots have a story${ready<list.length?` (${list.length-ready} with no verified info yet)`:""}.`}
-function renderBadges(){document.querySelectorAll("[data-badge]").forEach(el=>{const s=spots.find(x=>x.id===el.dataset.badge);if(!s)return;
- const st=storyCache[s.id+"|"+settings.length];el.textContent=!st?"Researching…":st.kind==="story"?"Full story":st.kind==="editor"?"Editor story":st.kind==="inscription"?"Marker inscription":st.kind==="facts"?"Verified facts":"No info yet"})}
+ if(o&&o.story)return{kind:"editor",title:spot.name,text:o.story,photo:o.photo||null,source:null,sources:[]};
+ const t=spot.tags||{};const parsed=parseSpotName(spot);
+ const cap=settings.length==="short"?450:settings.length==="standard"?1100:2600;
+ const sources=[];let page=null,via=null;
+ // 1. Exact links from OSM tags
+ let exactTitle=null;
+ if(t.wikipedia){const p=String(t.wikipedia).split(":");exactTitle=p.slice(1).join(":")||p[0]}
+ const wd=await wikidataFacts(t.wikidata||t["subject:wikidata"]);
+ if(!exactTitle&&wd.title)exactTitle=wd.title;
+ if(exactTitle){const pages=await wikiExtracts([exactTitle]);page=pages[exactTitle]||null;via="exact"}
+ // 2. Direct title guess (unit/person expansion), then one searched
+ //    match if needed. Candidates are scored on intros; only the winner
+ //    gets its full article fetched, so prefetch stays fast.
+ if(!page&&(parsed.unit||(parsed.person&&parsed.person.includes(" ")))){
+  const guess=parsed.queries[0];
+  const pages=await wikiExtracts([guess],true);
+  const p=pages[guess];
+  if(p&&scoreCandidate(spot,parsed,p)>=45){page=p;via="direct"}
+ }
+ if(!page){
+  for(const q of (parsed.queries.length?parsed.queries.slice(0,2):[spot.name])){
+  const hits=await wikiSearch(q,5);
+  if(hits.length){
+   const pages=await wikiExtracts(hits,true);
+   let best=null,bestScore=0;
+   for(const p of Object.values(pages)){
+    const sc=scoreCandidate(spot,parsed,p);
+    if(sc>bestScore){bestScore=sc;best=p}}
+   if(best&&bestScore>=45){page=best;via="search";break}
+   if(hits.length)break;
+  }
+  }
+ }
+ // 3. Geosearch fallback: nearby article sharing name words
+ if(!page&&!parsed.unit&&!parsed.person){
+  try{const j=await wikiFetch(WIKI+`&action=query&list=geosearch&gscoord=${spot.lat}|${spot.lon}&gsradius=800&gslimit=10`);
+   const titles=(j.query?.geosearch||[]).map(g=>g.title);
+   if(titles.length){const pages=await wikiExtracts(titles,true);
+    let best=null,bestScore=0;
+    for(const p of Object.values(pages)){
+     if(!normWords(spot.name).some(w=>p.title.toLowerCase().includes(w)))continue;
+     const sc=scoreCandidate(spot,parsed,p)+10;
+     if(sc>bestScore){bestScore=sc;best=p}}
+    if(best&&bestScore>=45){page=best;via="geo"}}}catch(e){}
+ }
+ if(page&&via!=="exact"){
+  const full=await wikiExtracts([page.title]);
+  if(full[page.title]&&full[page.title].text)page=full[page.title];
+ }
+ const facts=osmFacts(spot,parsed);
+ const allFacts=[...facts,...wd.facts];
+ let kind,text,title=spot.name,photo=null;
+ if(page){
+  kind="story";title=page.title;photo=page.photo;sources.push(page.source);
+  let body=page.text;
+  // Lead with the exact-spot tie so narration is about THIS spot
+  const tie=[];
+  if(parsed.unit&&parsed.unit.company)
+   tie.push(`This monument marks Company ${parsed.unit.company} of the ${parsed.unit.num} ${parsed.unit.state} ${parsed.unit.branch||"infantry"}${parsed.suffix?", at "+parsed.suffix:""}. What follows is the story of that unit.`);
+  else if(parsed.unit&&parsed.unit.num)
+   tie.push(`This monument honors the ${parsed.unit.num} ${parsed.unit.state} ${parsed.unit.branch||"infantry"}. What follows is that unit's story.`);
+  else if(parsed.person&&page.title.toLowerCase().includes(parsed.person.split(/\s+/).pop().toLowerCase()))
+   tie.push(`This memorial honors ${parsed.person}. What follows is their story.`);
+  if(t.inscription)tie.push("The marker reads: "+String(t.inscription).replace(/\s*\n\s*/g," "));
+  text=(tie.length?tie.join(" ")+"\n\n":"")+capWords(body,cap);
+ }else if(t.inscription){
+  kind="inscription";
+  text=spot.name+". The marker reads: "+String(t.inscription).replace(/\s*\n\s*/g," ")+
+   "\n\n"+allFacts.slice(1).join(" ");
+  sources.push("https://www.openstreetmap.org/"+spot.id.replace("osm-","").replace("-", "/"));
+ }else{
+  kind="facts";
+  text=allFacts.join(" ");
+  sources.push("https://www.openstreetmap.org/"+spot.id.replace("osm-","").replace("-", "/"));
+ }
+ // 4. Claim-tied context layer (never generic filler)
+ const nearGettysburg=distMi(spot.lat,spot.lon,39.809,-77.234)<7;
+ const civilWarTie=!!(parsed.unit||parsed.person||parsed.stateMon||/artillery|howitzers|battery|brigade|corps/i.test(spot.name)||/186[1-5]|civil war|gettysburg/i.test((t.inscription||"")+" "+(t.description||""))||
+  (page&&/gettysburg/i.test(page.text.slice(0,6000))));
+ if(nearGettysburg&&civilWarTie&&settings.length!=="short"){
+  let ctx=null;
+  if(parsed.suffix&&/mcpherson/i.test(parsed.suffix))
+   ctx=await contextStory("mcpherson","McPherson Ridge",settings.length==="deep"?320:160);
+  if(!ctx||!ctx.text)
+   ctx=await contextStory("gettysburg","Battle of Gettysburg",settings.length==="deep"?320:160);
+  if(ctx&&ctx.text&&!(page&&page.title==="Battle of Gettysburg")){
+   text+="\n\nThe bigger picture: this spot stands on the Gettysburg battlefield. "+ctx.text;
+   if(ctx.source&&!sources.includes(ctx.source))sources.push(ctx.source);
+  }
+ }
+ if(o&&o.appendStory)text+="\n\n"+o.appendStory;
+ text=text.replace(/\n{3,}/g,"\n\n").trim();
+ if(!text){kind="facts";text=allFacts.join(" ")} // floor: OSM record always narrates
+ return{kind,title,text,photo,source:sources[0]||null,sources,via}}
+/* Priority queue: prefetch next 30 in background (2 workers); Listen
+   jumps its spot to the front instead of dead-ending. */
+const storyQueue=[],storyPending=new Map();let storyWorkers=0,prefetchList=[],prefetchDone=0,prefetchReady=0,prefetchSig="";
+function storyKey(spot){return spot.id+"|"+settings.length}
+function enqueueStory(spot,priority){
+ const ck=storyKey(spot);
+ if(storyCache[ck]&&storyCache[ck].text)return Promise.resolve(storyCache[ck]);
+ if(storyPending.has(ck)){
+  if(priority){const i=storyQueue.findIndex(q=>q.ck===ck);
+   if(i>0){const[q]=storyQueue.splice(i,1);storyQueue.unshift(q)}}
+  return storyPending.get(ck).promise}
+ let resolve;const promise=new Promise(r=>resolve=r);
+ const job={spot,ck,resolve,promise};
+ storyPending.set(ck,job);
+ if(priority)storyQueue.unshift(job);else storyQueue.push(job);
+ pumpStories();return promise}
+async function pumpStories(){
+ while(storyWorkers<6&&storyQueue.length){
+  const job=storyQueue.shift();storyWorkers++;
+  (async()=>{try{const s=await researchStory(job.spot);
+    storyCache[job.ck]=s;persistStory(job.ck,s);job.resolve(s)}
+   catch(e){const s={kind:"facts",title:job.spot.name,
+     text:osmFacts(job.spot,parseSpotName(job.spot)).join(" "),
+     photo:null,source:null,sources:[]};
+    storyCache[job.ck]=s;job.resolve(s)}
+   finally{storyWorkers--;storyPending.delete(job.ck);
+    if(prefetchList.some(s=>storyKey(s)===job.ck)){prefetchDone++;
+     if(storyCache[job.ck]?.text)prefetchReady++;updatePrefetchInfo()}
+    renderBadges();pumpStories()}})();
+ }}
+function getStory(spot,priority){return enqueueStory(spot,!!priority)}
+function updatePrefetchInfo(){
+ const list=prefetchList;if(!list.length)return;
+ const bar=$("prefetchBar");if(bar){bar.style.display="block";
+  bar.firstElementChild.style.width=Math.min(100,prefetchDone/list.length*100)+"%"}
+ const info=$("prefetchInfo");if(!info)return;
+ info.textContent=prefetchDone<list.length
+  ?`Researching ahead: ${prefetchReady} of ${list.length} upcoming stories ready — Listen starts instantly.`
+  :`Narration ready: ${prefetchReady} of ${list.length} upcoming spots have a story.`}
+async function prefetch(){
+ const list=spots.slice(0,30);if(!list.length)return;
+ const sig=list.map(s=>storyKey(s)).join(",");
+ if(sig===prefetchSig&&prefetchDone>=list.length)return;
+ if(sig!==prefetchSig){prefetchSig=sig;prefetchList=list;
+  prefetchDone=list.filter(s=>storyCache[storyKey(s)]?.text).length;
+  prefetchReady=prefetchDone}
+ updatePrefetchInfo();
+ // Batch-warm direct-title guesses for all upcoming spots in ONE call
+ const guesses=list.filter(s=>!storyCache[storyKey(s)]?.text)
+  .map(s=>{const p=parseSpotName(s);
+   return(p.unit||(p.person&&p.person.includes(" ")))?p.queries[0]:null}).filter(Boolean);
+ if(guesses.length)wikiExtracts([...new Set(guesses)],true).catch(()=>{});
+ list.forEach(s=>enqueueStory(s,false));
+ renderBadges()}
+function renderBadges(){document.querySelectorAll("[data-badge]").forEach(el=>{
+ const s=spots.find(x=>x.id===el.dataset.badge);if(!s)return;
+ const st=storyCache[storyKey(s)];
+ el.textContent=st&&st.text
+  ?(st.kind==="story"?"Full story":st.kind==="editor"?"Editor story":
+    st.kind==="inscription"?"Marker inscription":"Verified facts")
+  :"Researching…"})}
+
 /* ---------- narration ---------- */
 /* Narration voice: Piper neural TTS (en_US-amy-medium) running 100% in-browser via
    WebAssembly — no API key, no server. One-time ~90MB download (voice model + runtime),
@@ -366,8 +728,10 @@ async function speakText(text,onDone){
   try{await speakDevice(parts,gen)}catch(e2){}
  }
  finish()}
-async function speak(spot){stopSpeak();currentSpot=spot;const st=await getStory(spot);
- if(!st.text){toast("No verified story for this spot yet.");return}
+async function speak(spot){stopSpeak();currentSpot=spot;
+ if(!storyCache[storyKey(spot)]?.text)toast("Researching "+spot.name+" — narration starts in a moment…");
+ const st=await getStory(spot,true); // Listen jumps the research queue
+ if(!st.text){toast("Still researching this spot — try Listen again in a few seconds.");return}
  speakText(st.title+". "+st.text,()=>{listened.add(spot.id);
   localStorage.setItem("dth-listened",JSON.stringify([...listened]));
   addHistory({type:"listened",label:spot.name,ts:Date.now()});renderList()})}
@@ -423,7 +787,7 @@ async function openSpot(s){if(!s)return;currentSpot=s;
  <span class="badge">${fmtD(s.dist)} away</span>${mins?`<span class="badge">about ${mins} min listen</span>`:""}</p>
  <p class="small muted">Coordinates ${s.lat.toFixed(5)}, ${s.lon.toFixed(5)}</p>
  ${st.text?st.text.split(/\n\n+/).map(p=>`<p>${esc(p)}</p>`).join(""):'<p class="muted">No verified story found for this spot yet.</p>'}
- ${st.source?`<p class="small">Source: <a target="_blank" rel="noopener" href="${esc(st.source)}">${esc(st.source)}</a></p>`:""}
+ ${(st.sources&&st.sources.length?st.sources:(st.source?[st.source]:[])).map(u=>`<p class="small">Source: <a target="_blank" rel="noopener" href="${esc(u)}">${esc(u)}</a></p>`).join("")}
  <div class="row">
   <button id="sheetListen">${speaking&&currentSpot.id===s.id?"Stop":"Listen"}</button>
   <button id="sheetPause" class="ghost" style="display:none">Pause</button>
@@ -443,7 +807,7 @@ async function openSpot(s){if(!s)return;currentSpot=s;
   <div class="row"><button id="storySave">Save story</button><button class="ghost" id="storyBack">Back</button></div>`);
   $("storyBack").onclick=()=>openSpot(s);
   $("storySave").onclick=async()=>{await dbPatch("overrides/"+s.id,{story:$("storyText").value});await audit("story",s.id);
-   delete storyCache[s.id+"|"+settings.length];await loadShared();toast("Story saved for everyone.");openSpot(s)}}}
+   delete storyCache[s.id+"|"+settings.length];dropPersistedStory(s.id+"|"+settings.length);await loadShared();toast("Story saved for everyone.");openSpot(s)}}}
 function openSpotRefresh(s){if($("sheet").style.display==="block")openSpot(s)}
 async function audit(action,target){try{await dbPost("audit",{action,target,by:me?me.username:"guest",ts:Date.now()})}catch(e){}}
 /* ---------- GPS drive ---------- */
@@ -462,7 +826,7 @@ $("startDrive").onclick=()=>{
   gpsWatch=navigator.geolocation.watchPosition(p=>{myPos={lat:p.coords.latitude,lon:p.coords.longitude};
    spots.forEach(s=>{s.dist=distMi(myPos.lat,myPos.lon,s.lat,s.lon);
     if(s.dist<0.08&&!passed.has(s.id)){passed.add(s.id);addHistory({type:"passed",label:s.name,ts:Date.now()})}});
-   spots.sort((a,b)=>(b.featured-a.featured)||(a.dist-b.dist));renderAll();
+   spots.sort((a,b)=>(b.featured-a.featured)||(a.dist-b.dist));renderAll();prefetch();
    if(settings.autoplay&&!speaking){const near=spots.find(s=>s.dist<=settings.triggerMi&&!listened.has(s.id)&&!passed.has(s.id)&&storyCache[s.id+"|"+settings.length]?.text);
     if(near)speak(near)}},()=>{},{enableHighAccuracy:true,maximumAge:5000});
  },err=>{$("gpsStatus").textContent=err.code===1?"Location was denied. Allow location in your browser settings, or browse by town/ZIP below — nothing else changed.":"Location is unavailable right now. Browse by town/ZIP below — nothing else changed."},
@@ -628,7 +992,7 @@ function settingsSheet(){showSheet(`<h2>Settings</h2>
   showVoice()};
  $("sSave").onclick=()=>{settings.radiusMi=+$("sRadius").value;settings.length=$("sLen").value;settings.rate=+$("sRate").value;
   settings.autoplay=$("sAuto").value==="1";settings.triggerMi=+$("sTrig").value;settings.units=$("sUnits").value;
-  saveSettings();storyCache={};hideSheet();toast("Settings saved.");loadArea(center.lat,center.lon,center.label,false)}}
+  saveSettings();storyCache=loadStoryCache();prefetchSig="";hideSheet();toast("Settings saved.");loadArea(center.lat,center.lon,center.label,false)}}
 /* ---------- wiring ---------- */
 $("accountBtn").onclick=accountSheet;
 $("settingsBtn").onclick=settingsSheet;
