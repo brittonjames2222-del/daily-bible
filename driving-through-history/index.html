@@ -108,7 +108,7 @@ let spots=[],tab="all",shown=25,center={lat:39.8309,lon:-77.2311,label:"Gettysbu
 let routePts=null,routeInfo=null,gpsWatch=null,myPos=null,passed=new Set(),listened=new Set(JSON.parse(localStorage.getItem("dth-listened")||"[]"));
 let storyCache={},customSpots={},overrides={},hiddenSpots={};
 const saveSettings=()=>{localStorage.setItem("dth-settings",JSON.stringify(settings));if(me)dbPatch("accounts/"+key(me.username),{settings}).catch(()=>{})};
-const key=u=>u.toLowerCase().replace(/[^a-z0-9._-]/g,"_");
+const key=u=>u.toLowerCase().replace(/[^a-z0-9._-]/g,"_").replace(/\./g,"~dot~"); // Firebase paths reject . $ # [ ] / — encode dots (literal ~ already became _ above, so no collisions)
 const distMi=(a,b,c,d)=>{const R=3958.8,t=x=>x*Math.PI/180;const h=Math.sin(t(c-a)/2)**2+Math.cos(t(a))*Math.cos(t(c))*Math.sin(t(d-b)/2)**2;return 2*R*Math.asin(Math.sqrt(h))};
 const fmtD=mi=>settings.units==="km"?(mi*1.609).toFixed(1)+" km":mi.toFixed(1)+" mi";
 /* ---------- map ---------- */
@@ -460,7 +460,7 @@ Every request is HTTPS JSON. Append .json to paths.
 READ: GET {base}/config.json (app title/banner/theme/tabs/defaults)
 GET {base}/customSpots.json , GET {base}/overrides.json , GET {base}/hidden.json
 WRITE (editor): PATCH {base}/config.json with {"banner":"...","title":"...","accent":"#e3b94e","tagline":"...","footer":"..."}
-PUT {base}/customSpots/{id}.json {"name":"...","lat":0,"lon":0,"kind":"marker","description":"...","inscription":"...","featured":true}
+PUT {base}/customSpots/{id}.json {"name":"...","lat":0,"lon":0,"kind":"marker","description":"...","inscription":"...","featured":true}  (id: letters, numbers and dashes only — never . $ # [ ] /)
 PATCH {base}/overrides/{spotId}.json {"story":"full story text","name":"...","featured":true}
 PUT {base}/hidden/{spotId}.json true   (hide a spot; null to unhide)
 After any write, POST {base}/audit.json {"action":"describe change","target":"id","by":"editor-ai","ts":<epoch ms>}
